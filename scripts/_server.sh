@@ -7,7 +7,7 @@ Missing .deploy.env in the project folder. Create it with your server's details:
 
   SERVER=ubuntu@<public IPv4 of the instance>
   KEY=<path to your .pem key file>
-  APP_DIR=yt_video_gen
+  APP_DIR=yt_studio
 
 (The public IP changes every time the instance starts: update SERVER then.)
 MSG
@@ -16,6 +16,6 @@ fi
 # shellcheck disable=SC1091
 source "$ROOT/.deploy.env"
 : "${SERVER:?set SERVER in .deploy.env}" "${KEY:?set KEY in .deploy.env}"
-APP_DIR="${APP_DIR:-yt_video_gen}"
+APP_DIR="${APP_DIR:-yt_studio}"
 KEY="${KEY/#\~/$HOME}"
 SSH_OPTS=(-i "$KEY" -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)

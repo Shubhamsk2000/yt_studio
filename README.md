@@ -1,4 +1,4 @@
-# yt_video_gen: Shorts Studio
+# yt_studio: YT Studio
 
 Long YouTube video (or your own file) → vertical 9:16 shorts with face tracking and word-by-word captions,
 reviewed and exported from one web app. Everything runs locally on CPU; an AI model (Gemini free tier by default)

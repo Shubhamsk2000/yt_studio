@@ -29,9 +29,9 @@ them on the server prints *Missing .deploy.env*.
 
 ### The project folder name on the server
 
-This guide clones into `~/yt_video_gen`. If you cloned under another name (for example the repo's own name,
-`~/youtube_shorts_generator`), set `APP_DIR=` in `.deploy.env` to that name and use it wherever a command below
-says `yt_video_gen` on the server.
+This guide clones into `~/yt_studio`. If you cloned under another name (for example the repo's own name,
+`~/youtube_shorts_generator` from before the rename), set `APP_DIR=` in `.deploy.env` to that name and use it wherever a command below
+says `yt_studio` on the server.
 
 ---
 
@@ -67,11 +67,11 @@ mkdir -p ~/.ssh && mv ~/Downloads/<your-key>.pem ~/.ssh/studio.pem && chmod 400 
 In the project folder, create `.deploy.env` (git ignores it):
 
 ```bash
-cd /media/shubham/E238D10938D0DE1B/yt_video_gen
+cd /media/shubham/E238D10938D0DE1B/yt_studio
 cat > .deploy.env <<'EOF'
 SERVER=ubuntu@<public IPv4 from step 2>
 KEY=~/.ssh/studio.pem
-APP_DIR=yt_video_gen
+APP_DIR=yt_studio
 EOF
 scripts/ssh.sh 'uname -a && df -h /'     # answer "yes" if asked about the fingerprint
 ```
@@ -104,14 +104,14 @@ GitHub → your repo → **Settings → Deploy keys → Add deploy key** → tit
 leave *Allow write access* **off** → Add key. Then, still on the server:
 
 ```bash
-git clone git@github.com:Shubhamsk2000/youtube_shorts_generator.git yt_video_gen
+git clone git@github.com:Shubhamsk2000/yt_studio.git yt_studio
 exit
 ```
 
 ### Step 6. Install everything on the server (15–20 min, unattended)
 
 ```bash
-scripts/ssh.sh 'cd yt_video_gen && bash scripts/server/setup.sh'
+scripts/ssh.sh 'cd yt_studio && bash scripts/server/setup.sh'
 ```
 
 `setup.sh` installs ffmpeg, Node 22, the Inter fonts, a 2 GB swap file, the Python environment and the UI, then
@@ -126,7 +126,7 @@ you picked), `data/shorts/avatar.png` and `data/shorts/cookies.txt`, and restart
 
 ```bash
 exit                          # if you are still on the server
-cd /media/shubham/E238D10938D0DE1B/yt_video_gen
+cd /media/shubham/E238D10938D0DE1B/yt_studio
 scripts/sync-settings.sh
 ```
 
@@ -167,7 +167,7 @@ scripts/send.sh "~/Videos/my stream.mp4"     # -> data/shorts/uploads/ on the se
 **Export** writes the final 1080×1920 videos to the **server's** disk; they stay there until you copy them down:
 
 ```
-~/yt_video_gen/data/                      (on the server)
+~/yt_studio/data/                      (on the server)
 └── shorts/exports/<video title>-<id>/
       01-<title>.mp4, 01-<title>.txt …
 ```
@@ -193,8 +193,8 @@ files (long streams in clips mode much less). Studio → **System** shows what e
 up once your exports are on the laptop:
 
 ```bash
-scripts/ssh.sh 'df -h / && du -sh yt_video_gen/data/*/*'                 # what uses the space
-scripts/ssh.sh 'rm -rf yt_video_gen/data/shorts/exports/<video id>'       # an export you already fetched
+scripts/ssh.sh 'df -h / && du -sh yt_studio/data/*/*'                 # what uses the space
+scripts/ssh.sh 'rm -rf yt_studio/data/shorts/exports/<video id>'       # an export you already fetched
 ```
 
 Finished videos: delete them in Studio (System → Storage, or the project's delete button); their work files are
@@ -260,7 +260,7 @@ what changed, restarts Studio and checks it came back. If a job is running it st
 | The UI (`web/`) | `npm ci` + build: automatic (about 1 min) |
 | `configs/shorts.yaml`, `configs/llm.yaml` | travel with git: automatic (`llm.yaml` is re-read without a restart) |
 | `deploy/studio.service` | reinstalled: automatic |
-| `scripts/server/setup.sh` (new system package, font…) | run it again: `scripts/ssh.sh 'cd yt_video_gen && bash scripts/server/setup.sh'` |
+| `scripts/server/setup.sh` (new system package, font…) | run it again: `scripts/ssh.sh 'cd yt_studio && bash scripts/server/setup.sh'` |
 | `.env` (AI keys), Studio Settings (`configs/shorts.local.yaml`), avatar | not in git: `scripts/sync-settings.sh` |
 | Your own video files | not in git: `scripts/send.sh` (or upload in Studio) |
 
@@ -287,7 +287,7 @@ Fix the code on the laptop, push, then `scripts/deploy.sh` brings the server bac
 | Tunnel says *address already in use* | `scripts/tunnel.sh 8801` and open http://localhost:8801 |
 | Studio page doesn't load | `scripts/ssh.sh 'systemctl status studio --no-pager; journalctl -u studio -n 50 --no-pager'` |
 | A job failed | its error shows on the job page; full log: the `journalctl` line above |
-| Disk full | `scripts/ssh.sh 'df -h / && du -sh yt_video_gen/data/*/*'`; delete finished projects in Studio → System (keeps exports unless you tick the box), or remove old `data/*/exports` after fetching; or grow the disk (below) |
+| Disk full | `scripts/ssh.sh 'df -h / && du -sh yt_studio/data/*/*'`; delete finished projects in Studio → System (keeps exports unless you tick the box), or remove old `data/*/exports` after fetching; or grow the disk (below) |
 | `setup.sh`: *The disk is only 23 GB* | a 24 GiB volume shows as ~23 GB (Ubuntu keeps ~1 GB for boot); grow it to 40 (below) |
 | *Missing .deploy.env* | you ran a laptop script on the server: `exit` first |
 

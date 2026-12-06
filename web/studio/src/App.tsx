@@ -31,7 +31,7 @@ export default function App() {
   const route = resolve(path, status);
 
   useEffect(() => {
-    document.title = route.title ? `${route.title} · Shorts Studio` : "Shorts Studio";
+    document.title = route.title ? `${route.title} · YT Studio` : "YT Studio";
   }, [route.title]);
 
   return (

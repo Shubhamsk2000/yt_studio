@@ -1,5 +1,5 @@
 {
-  "name": "yt-video-gen-web",
+  "name": "yt-studio-web",
   "private": true,
   "workspaces": [
     "studio"
