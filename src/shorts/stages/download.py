@@ -71,6 +71,27 @@ def _ydl_opts(cfg: Config) -> dict:
     return opts
 
 
+def short_side(f: dict) -> int:
+    """A format's resolution as its short side (1920x1080 and 1080x1920 are both 1080)."""
+    w, h = int(f.get("width") or 0), int(f.get("height") or 0)
+    return min(w, h) if w and h else h or w
+
+
+def require_hd(info: dict, cfg: Config) -> None:
+    """Stop rather than make shorts from a low-quality stream (YouTube sometimes offers a limited server only 360p)."""
+    need = cfg.download.min_height
+    vids = [f for f in info.get("requested_formats") or [info] if f.get("vcodec") not in (None, "none")]
+    got = max((short_side(f) for f in vids), default=0)
+    if need and got < need:
+        best = max((short_side(f) for f in info.get("formats") or [] if f.get("vcodec") not in (None, "none")),
+                   default=got)
+        offered = f"{best}p" if best else "no video at all"
+        raise DownloadError(
+            f"YouTube only offered {offered} for this video, and shorts are made from HD ({need}p or better) only, "
+            "so the project stopped here. This usually means YouTube is limiting this server: retry later, "
+            "replace the cookies, or download the video yourself and upload the file.")
+
+
 def _estimate_size(info: dict, live_last_s: float = 0) -> int:
     fmts = info.get("requested_formats") or [info]
     size = sum((f.get("filesize") or f.get("filesize_approx") or 0) for f in fmts)
@@ -337,6 +358,7 @@ def _download_youtube(url: str, job: JobRef, cfg: Config, report: Reporter) -> V
             report(None, "Picking best format…")
             info = ydl.extract_info(url, download=False)
             _reject_upcoming(info)
+            require_hd(info, cfg)
             live = _live_status(info) == "is_live"
             last_s = cfg.download.live_last_min * 60 if live else 0
             mode, why = plan_mode(info, cfg, free_disk_gb(job.dir), last_s)
@@ -432,6 +454,7 @@ def extract_for_ranges(meta: VideoMeta, cfg: Config) -> dict:
     except yt_dlp.utils.DownloadError as e:
         raise DownloadError(_clean_ytdlp_error(e)) from e
     _reject_upcoming(info)
+    require_hd(info, cfg)
     return info
 
 
@@ -574,6 +597,10 @@ def _clean_ytdlp_error(e: Exception) -> str:
         msg += (" (Export YouTube cookies to data/shorts/cookies.txt (on a server: scripts/sync-settings.sh "
                 "copies it), or set download.cookies_from_browser in configs/shorts.yaml; "
                 "and update yt-dlp: pip install -U 'yt-dlp[default]')")
+    elif re.search(r"requested format is not available", msg, re.I):
+        msg = ("YouTube didn't offer any HD video for this to this server (only previews), so nothing was "
+               "downloaded. This usually means YouTube is limiting this server: retry later, replace the cookies, "
+               "or download the video yourself and upload the file.")
     return msg
 
 
