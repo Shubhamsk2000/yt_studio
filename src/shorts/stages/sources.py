@@ -134,6 +134,12 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, report: Reporter | None 
                 f.unlink(missing_ok=True)
 
     n_new, approx = ensure(job_dir, meta, cfg, sel.clips, report)
+    watched = ""
+    if any(c.mode == "story" for c in sel.clips):  # a video model checks each story's cut (action notes)
+        from ..config import with_job_select
+        from . import story
+        watched = story.watch(job_dir, meta, with_job_select(cfg, job_dir), report)
+        sel = load_json(Selection, job_dir / "selection.json")
     freed = cleanup_source(job_dir, meta, cfg, sel)
     idx = load_index(job_dir)
     mb = sum((sources_dir(job_dir) / e.file).stat().st_size for e in idx.clips.values()
@@ -144,6 +150,8 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, report: Reporter | None 
         msg += f" · {approx} placed by estimate (silent audio)"
     if freed:
         msg += f" · full download deleted ({freed / 1e9:.1f} GB freed)"
+    if watched:
+        msg += f" · {watched}"
     return msg
 
 

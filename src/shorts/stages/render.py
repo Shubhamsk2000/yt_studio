@@ -27,12 +27,14 @@ from pathlib import Path
 
 import numpy as np
 
-from ..config import AudioCfg, Config, ExportCfg, PreviewCfg, ReframeCfg, with_job_layout
+from ..config import AudioCfg, Config, ExportCfg, PreviewCfg, ReframeCfg, StyleCfg, with_job_layout
 from ..models import Clip, ReframePlan, Selection, Shot, VideoMeta, load_json
 from common.progress import Reporter
 from common import ffmpeg
 from .captions import ass_path, refresh_clip
-from .pacing import edits_path, kept_duration, load_edits
+from .pacing import edits_path, kept_duration, load_edits, load_fx
+from .fx import FxPlan
+from common.paths import PROJECT_ROOT
 from .canvas import Canvas, canvas, canvas_key
 from . import framing
 from .reframe import (cam_box_crop, crop_to_aspect, pip_band, pip_geometry, plan_path, screen_band, screen_crop,
@@ -42,6 +44,9 @@ from . import sources
 
 CLIPS_DIR = "clips"
 FLASH_FADE_S = 0.03
+SFX_DIR = PROJECT_ROOT / "assets" / "sfx"
+SEGMENT_GAP_S = 1.5   # kept parts further apart than this are decoded separately (stories skip minutes)
+ZOOM_CENTER_Y = 0.45  # zoom cuts / punch-ins push in slightly above the middle (faces)
 RenderCfg = PreviewCfg | ExportCfg
 
 
@@ -56,7 +61,7 @@ def clip_file(job_dir: Path, clip: Clip, cfg: Config, rs: RenderCfg | None = Non
     parts = [round(clip.start, 3), round(clip.end, 3), rs.model_dump(mode="json"),
              cfg.audio.model_dump(), _digest(plan_path(job_dir, clip)), _digest(ass_path(job_dir, clip)),
              _digest(edits_path(job_dir, clip)), cfg.reframe.model_dump(mode="json"),
-             canvas_key(cfg, clip), "v6"]
+             canvas_key(cfg, clip), cfg.style.model_dump(), "v7"]
     fr = framing.framing_path(job_dir, clip)
     if fr.exists():  # only clips framed in the editor: every other preview and HD file keeps its name
         parts.append(_digest(fr))
@@ -126,14 +131,17 @@ def render_clip(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config, rs: Render
     plan = framing.load_plan(job_dir, c, cfg, meta)
     cv = canvas(cfg, rs.width, rs.height, c, job_dir)
     keep, flash = load_edits(job_dir, c)
-    keep = keep if cfg.pacing.enabled else None
+    keep = keep if cfg.pacing.enabled or c.pieces else None  # a story's pieces are its content, not pacing
+    fxd = load_fx(job_dir, c)
+    fx = FxPlan.from_dict(fxd) if fxd else None
     src, lc = sources.resolve(job_dir, meta, c, cfg)  # the clip's own video file, on that file's timeline
     measured = None
     if two_pass_loudness:
         on_progress(0.0)
-        measured = measure_loudness(src, lc, keep, cfg.audio, flash)
+        measured = measure_loudness(src, lc, keep, cfg.audio, flash, fx, cfg.style)
     tmp = dst.with_name(dst.stem + ".tmp.mp4")
-    _render(src, tmp, lc, meta, rs, plan, cfg.reframe, cfg.audio, keep, ass, measured, on_progress, flash, cv)
+    _render(src, tmp, lc, meta, rs, plan, cfg.reframe, cfg.audio, keep, ass, measured, on_progress, flash, cv,
+            fx, cfg.style)
     tmp.replace(dst)
 
 
@@ -152,12 +160,29 @@ def _pre_audio_filters(keep: list[tuple[float, float]] | None, ac: AudioCfg) -> 
     return f
 
 
+def _sfx(fx: FxPlan | None, st: StyleCfg | None) -> list[tuple[Path, float, float]]:
+    """(file, output second, volume) of every sound effect the plan asks for and that exists."""
+    if fx is None or st is None or not st.sfx:
+        return []
+    out = []
+    for name, times, vol in (("whoosh", fx.whooshes, 1.0), ("hit", fx.hits, 1.0), ("pop", fx.pops, 0.7)):
+        f = SFX_DIR / f"{name}.wav"
+        if f.exists():
+            out += [(f, t, st.sfx_volume * vol) for t in times]
+    return out
+
+
 def _audio_graph(src: Path, c: Clip, keep, flash, ac: AudioCfg, tail: list[str],
-                 in0: int) -> tuple[list[str], list[str]]:
+                 in0: int, fx: FxPlan | None = None, st: StyleCfg | None = None) -> tuple[list[str], list[str]]:
     """ffmpeg input args and audio filter args for a clip. in0 = index the first audio input will get.
-    With a cold open, the payoff snippet is decoded as its own input and concatenated before the (edited) clip."""
+    With a cold open, the payoff snippet is decoded as its own input and concatenated before the (edited) clip.
+    With effects: the slowed replay is appended and the sound effects are mixed in at their times."""
     pre = _pre_audio_filters(keep, ac)
     inputs = ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(src)]
+    sfx = _sfx(fx, st)
+    replay = fx.replay if fx is not None else None
+    if sfx or replay:
+        return _fx_audio_graph(src, c, pre, flash, ac, tail, in0, fx, sfx)
     if not flash:
         return inputs, ["-map", f"{in0}:a:0?", "-af", ",".join([*pre, *tail])]
     fa, fb = flash
@@ -171,10 +196,61 @@ def _audio_graph(src: Path, c: Clip, keep, flash, ac: AudioCfg, tail: list[str],
     return inputs, ["-filter_complex", graph, "-map", "[aout]"]
 
 
-def measure_loudness(src: Path, c: Clip, keep, ac: AudioCfg, flash=None) -> dict | None:
+NORM = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+
+
+def _fx_audio_graph(src: Path, c: Clip, pre: list[str], flash, ac: AudioCfg, tail: list[str], in0: int,
+                    fx: FxPlan, sfx: list[tuple[Path, float, float]]) -> tuple[list[str], list[str]]:
+    hp = [f"highpass=f={ac.highpass_hz}"] if ac.highpass_hz > 0 else []
+    inputs: list[str] = []
+    graph: list[str] = []
+    seq: list[str] = []
+    k = in0
+    if flash:
+        fa, fb = flash
+        fd = min(FLASH_FADE_S, (fb - fa) / 4)
+        inputs += ["-ss", f"{c.start + fa:.3f}", "-t", f"{fb - fa:.3f}", "-i", str(src)]
+        graph.append(f"[{k}:a:0]{','.join([*hp, f'afade=t=in:d={fd:.3f}', f'afade=t=out:st={fb - fa - fd:.3f}:d={fd:.3f}'])},{NORM}[fl]")
+        seq.append("[fl]")
+        k += 1
+    inputs += ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(src)]
+    graph.append(f"[{k}:a:0]{','.join(pre) or 'anull'},{NORM}[mn]")
+    seq.append("[mn]")
+    k += 1
+    if fx.replay:
+        ra, rb = fx.replay
+        pitch = 0.8  # slow motion sounds lower; atempo makes up the rest of the slow-down
+        tempo = max(0.5, min(2.0, fx.replay_speed / pitch))
+        rl = fx.replay_len
+        inputs += ["-ss", f"{c.start + ra:.3f}", "-t", f"{rb - ra:.3f}", "-i", str(src)]
+        graph.append(f"[{k}:a:0]{','.join([*hp, 'aresample=48000'])},asetrate={round(48000 * pitch)},aresample=48000,"
+                     f"atempo={tempo:.4f},afade=t=in:d=0.05,afade=t=out:st={max(0.0, rl - 0.2):.3f}:d=0.2,{NORM}[rp]")
+        seq.append("[rp]")
+        k += 1
+    if len(seq) > 1:
+        graph.append(f"{''.join(seq)}concat=n={len(seq)}:v=0:a=1[voice]")
+    else:
+        graph.append("[mn]anull[voice]")
+    labels = []
+    for n, (f, t, vol) in enumerate(sfx):
+        inputs += ["-i", str(f)]
+        ms = max(0, round(t * 1000))
+        graph.append(f"[{k}:a:0]{NORM},volume={vol:.3f},adelay={ms}|{ms}[s{n}]")
+        labels.append(f"[s{n}]")
+        k += 1
+    out = "[voice]"
+    if labels:
+        graph.append(f"[voice]{''.join(labels)}amix=inputs={len(labels) + 1}:duration=first:normalize=0[mix]")
+        out = "[mix]"
+    graph.append(f"{out}{','.join(tail)}[aout]")
+    return inputs, ["-filter_complex", ";".join(graph), "-map", "[aout]"]
+
+
+def measure_loudness(src: Path, c: Clip, keep, ac: AudioCfg, flash=None, fx: FxPlan | None = None,
+                     st: StyleCfg | None = None) -> dict | None:
     """First loudnorm pass: measure the clip so the second pass can normalise linearly (no pumping)."""
     tail = [f"loudnorm=I={ac.loudness_lufs}:TP={ac.true_peak}:LRA=11:print_format=json"]
-    inputs, af = _audio_graph(src.resolve(), c, keep, flash, ac, tail, in0=0)
+    inputs, af = _audio_graph(src.resolve(), c, keep, flash, ac, tail, in0=0, fx=fx, st=st)
     proc = subprocess.run(
         [ffmpeg.require("ffmpeg"), "-hide_banner", "-nostdin", *inputs, "-vn", *af, "-f", "null", "-"],
         capture_output=True, text=True,
@@ -190,9 +266,9 @@ def measure_loudness(src: Path, c: Clip, keep, ac: AudioCfg, flash=None) -> dict
         return None
 
 
-def _audio_tail(c: Clip, keep, flash, ac: AudioCfg, measured: dict | None) -> list[str]:
+def _audio_tail(c: Clip, keep, flash, ac: AudioCfg, measured: dict | None, fx: FxPlan | None = None) -> list[str]:
     """Filters after the edit: loudness, resampling, fades (on the output timeline)."""
-    dur = kept_duration(keep, c.duration) + (flash[1] - flash[0] if flash else 0.0)
+    dur = kept_duration(keep, c.duration) + (flash[1] - flash[0] if flash else 0.0) + (fx.replay_len if fx else 0.0)
     fade = min(0.15, dur / 4)
     ln = f"loudnorm=I={ac.loudness_lufs}:TP={ac.true_peak}:LRA=11"
     if measured:
@@ -219,9 +295,64 @@ def _kept_frames(n_hint: int, fps: float, keep) -> callable:
     return lambda i: any(a <= (i + 0.5) / fps < b for a, b in keep)
 
 
+def decode_ranges(keep, dur: float, gap: float = SEGMENT_GAP_S) -> list[tuple[float, float]]:
+    """Clip-relative spans to decode: the kept parts, joined when they are closer than `gap` (one seek per
+    range instead of decoding minutes a story skips)."""
+    if not keep:
+        return [(0.0, dur)]
+    out: list[list[float]] = []
+    for a, b in keep:
+        if out and a - out[-1][1] < gap:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+    return [(round(a, 3), round(b, 3)) for a, b in out]
+
+
+class FxDraw:
+    """Applies the edit effects to composed output frames: zoom (cuts + punch-ins) and white flashes."""
+
+    def __init__(self, fx: FxPlan | None, out_fps: float, cv2):
+        self.fx, self.fps, self.cv2 = fx, out_fps, cv2
+        self.n = 0  # output frames written so far
+
+    def __call__(self, out: np.ndarray, t: float | None = None, zoom: float | None = None) -> np.ndarray:
+        fx = self.fx
+        t = self.n / self.fps if t is None else t
+        self.n += 1
+        if fx is None:
+            return out
+        z = fx.zoom_at(t) if zoom is None else zoom
+        if z > 1.001:
+            out = zoom_frame(out, z, self.cv2)
+        a = fx.flash_at(t)
+        if a > 0.01:
+            out = (out.astype(np.float32) * (1 - a) + 255 * a).astype(np.uint8)
+        return out
+
+
+def zoom_frame(img: np.ndarray, z: float, cv2) -> np.ndarray:
+    h, w = img.shape[:2]
+    cw, ch = max(2, round(w / z)), max(2, round(h / z))
+    x0 = (w - cw) // 2
+    y0 = int(np.clip(round(ZOOM_CENTER_Y * h - ch / 2), 0, h - ch))
+    return cv2.resize(img[y0:y0 + ch, x0:x0 + cw], (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def replay_frame(img: np.ndarray, cv2) -> np.ndarray:
+    """The instant replay look: mostly black and white, a little darker at the edges."""
+    g = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    mix = cv2.addWeighted(img, 0.25, g, 0.75, 0)
+    h, w = mix.shape[:2]
+    yy, xx = np.ogrid[:h, :w]
+    d = ((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2
+    vig = np.clip(1.15 - 0.35 * d, 0.55, 1.0).astype(np.float32)[..., None]
+    return (mix.astype(np.float32) * vig).astype(np.uint8)
+
+
 def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan: ReframePlan | None,
             rc: ReframeCfg, ac: AudioCfg, keep, ass: Path | None, measured: dict | None, on_progress,
-            flash=None, cv: Canvas | None = None) -> None:
+            flash=None, cv: Canvas | None = None, fx: FxPlan | None = None, st: StyleCfg | None = None) -> None:
     import cv2
 
     out_w, out_h = rs.width, rs.height
@@ -245,14 +376,18 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
 
-    dec = decoder(c.start, c.duration)
+    ranges = decode_ranges(keep, c.duration)
+    dec = decoder(c.start + ranges[0][0], ranges[0][1] - ranges[0][0])
     vf = ["setsar=1"]
     if rs.sharpen > 0:
         vf.insert(0, f"unsharp=5:5:{rs.sharpen:.2f}:5:5:0")
+    if st is not None and st.grade:
+        vf.insert(0, f"eq=contrast={st.contrast:.3f}:saturation={st.saturation:.3f}")
     if ass:
         vf.append(f"subtitles=filename={ass.name}")  # run from the captions dir: no path escaping
     err = tempfile.TemporaryFile()
-    a_inputs, a_filters = _audio_graph(src.resolve(), c, keep, flash, ac, _audio_tail(c, keep, flash, ac, measured), in0=1)
+    a_inputs, a_filters = _audio_graph(src.resolve(), c, keep, flash, ac,
+                                       _audio_tail(c, keep, flash, ac, measured, fx), in0=1, fx=fx, st=st)
     enc = subprocess.Popen(
         [ff, "-hide_banner", "-loglevel", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", f"{out_fps:.5f}", "-i", "pipe:0",
@@ -261,11 +396,15 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
         stdin=subprocess.PIPE, stderr=err, cwd=ass.parent if ass else None,
     )
     size = sw * sh * 3
-    n_est = max(1, round(c.duration * meta.fps))
+    n_est = max(1, round(sum(b - a for a, b in ranges) * meta.fps))
     kept = _kept_frames(n_est, meta.fps, keep)
     interp = cv2.INTER_LINEAR if rs.fast else None
     draw = Framer(cv or Canvas(out_w, out_h, (0, 0, out_w, out_h)), meta, rc, cv2, interp)
-    i = 0  # source frame index (the plan and the edits count source frames)
+    fxd = FxDraw(fx if fx is not None and fx.active else None, out_fps, cv2)
+    replay_buf: list[np.ndarray] = []   # the replayed moment, JPEG-encoded (a few MB instead of hundreds)
+    ra, rb = fx.replay if fx is not None and fx.replay else (None, None)
+    i = int(round(ranges[0][0] * meta.fps / step)) * step  # source frame index (plan + edits count source frames)
+    done_frames = 0
     try:
         if flash:  # the cold open: the payoff's frames first, then the clip from its start
             fa, fb = flash
@@ -278,24 +417,43 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
                     if len(buf) < size:
                         break
                     frame = np.frombuffer(buf, np.uint8).reshape(sh, sw, 3)
-                    out = draw(frame, plan.shot_at(j) if plan else None, j)
+                    out = fxd(draw(frame, plan.shot_at(j) if plan else None, j))
                     enc.stdin.write(np.ascontiguousarray(out).tobytes())
                     j += step
             finally:
                 dec_f.kill()
                 dec_f.stdout.close()
                 dec_f.wait()
-        while True:
-            buf = dec.stdout.read(size)
-            if len(buf) < size:
-                break
-            if kept(i):
-                frame = np.frombuffer(buf, np.uint8).reshape(sh, sw, 3)
-                out = draw(frame, plan.shot_at(i) if plan else None, i)
+        for r, (ga, gb) in enumerate(ranges):
+            if r:  # the next kept range: seek there instead of decoding what the story skips
+                dec.stdout.close()
+                dec.wait()
+                dec = decoder(c.start + ga, gb - ga)
+                i = int(np.ceil(ga * meta.fps / step - 1e-6)) * step
+            while True:
+                buf = dec.stdout.read(size)
+                if len(buf) < size:
+                    break
+                if kept(i):
+                    frame = np.frombuffer(buf, np.uint8).reshape(sh, sw, 3)
+                    out = draw(frame, plan.shot_at(i) if plan else None, i)
+                    if ra is not None and ra <= (i + 0.5) / meta.fps < rb:
+                        ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                        if ok:
+                            replay_buf.append(jpg)
+                    out = fxd(out)
+                    enc.stdin.write(np.ascontiguousarray(out).tobytes())
+                i += step
+                done_frames += step
+                if done_frames % 30 < step:
+                    on_progress(min(done_frames / n_est, 1.0))
+        if replay_buf:  # the key moment again, slowed down, in the replay look
+            n_rep = max(1, round(fx.replay_len * out_fps))
+            t0 = fx.total
+            for k in range(n_rep):
+                img = cv2.imdecode(replay_buf[min(int(k * fx.replay_speed), len(replay_buf) - 1)], cv2.IMREAD_COLOR)
+                out = fxd(replay_frame(img, cv2), t=t0 + k / out_fps, zoom=1.08)
                 enc.stdin.write(np.ascontiguousarray(out).tobytes())
-            i += step
-            if i % 30 < step:
-                on_progress(min(i / n_est, 1.0))
         enc.stdin.close()
         enc.wait()
     except BaseException:

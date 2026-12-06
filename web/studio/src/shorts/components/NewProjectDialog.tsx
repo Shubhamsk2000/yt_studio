@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowRight, CircleAlert, Clapperboard, FileVideo, Gamepad2, Mic, Radio, Sparkles, Users } from "lucide-react";
+import { ArrowRight, CircleAlert, Clapperboard, FileVideo, Gamepad2, Mic, Radio, Sparkles, Tv, Users } from "lucide-react";
 import { Modal } from "@kit/feedback";
 import { Alert, Segmented, TextArea } from "@kit/ui";
 import { cx, errorText, fmtBytes, fmtDuration, navigate, useStored } from "@kit/lib";
-import { api, jobHref, type Background, type ClipLength, type Focus, type FocusMode, type JobOptions, type Probe, type VideoType } from "../api";
+import { api, jobHref, type Background, type Channel, type ClipLength, type Focus, type FocusMode, type JobOptions, type Probe, type VideoType } from "../api";
 import { Button, StatusBadge } from "./ui";
 
 export type NewSource = { kind: "url"; url: string } | { kind: "file"; file: File };
@@ -138,6 +138,20 @@ export function NewProjectDialog({ source, onClose, onStart, busy, error }: {
   const [count, setCount] = useStored<string>("new.maxClips", "auto");
   const [focusText, setFocusText] = useState("");
   const [focusMode, setFocusMode] = useState<FocusMode>("prefer");
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channelId, setChannelId] = useStored<string>("new.channel", "");
+  const channel = channels.find((c) => c.id === channelId) ?? null;
+
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    api.channels().then((cs) => {
+      if (!live) return;
+      setChannels(cs);
+      if (cs.length && !cs.some((c) => c.id === channelId)) setChannelId(cs[0].id);
+    }, () => {});
+    return () => { live = false; };
+  }, [source]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setProbe(null);
@@ -167,6 +181,7 @@ export function NewProjectDialog({ source, onClose, onStart, busy, error }: {
     const focus = focusText.trim() ? { text: focusText.trim(), mode: focusMode } : null;
     onStart(focus, {
       video_type: type,
+      channel: channel?.id,
       screen_layout: type === "gameplay" ? camLayout : undefined,
       background,
       clip_length: length === "auto" ? undefined : length,
@@ -210,6 +225,30 @@ export function NewProjectDialog({ source, onClose, onStart, busy, error }: {
 
           {!existing && !probeErr && !loading && (
             <>
+              {channels.length > 0 && (
+                <Section title="Which channel are these shorts for?" hint="Sets the style, the format and the titles">
+                  <div role="radiogroup" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {channels.map((c) => (
+                      <Choice key={c.id} active={channelId === c.id} onClick={() => setChannelId(c.id)}>
+                        <div className="flex items-start gap-3">
+                          <span className={cx("mt-0.5", channelId === c.id ? "text-accent" : "text-muted")}><Tv className="size-5" /></span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium">{c.name} <span className="font-normal text-faint">{c.handle}</span></span>
+                            <span className="mt-0.5 block text-xs leading-relaxed text-muted">
+                              {c.format === "story" ? "Story shorts" : "Best moments"} · {c.style} style · {c.language.toUpperCase()}
+                            </span>
+                          </span>
+                        </div>
+                      </Choice>
+                    ))}
+                    <Choice active={channelId === "none"} onClick={() => setChannelId("none")}>
+                      <span className="block text-sm font-medium">No channel</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted">Plain best moments with the Settings defaults</span>
+                    </Choice>
+                  </div>
+                </Section>
+              )}
+
               <Section title="What kind of video is this?" hint={probe ? "Suggested from the title and category" : undefined}>
                 <div role="radiogroup" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {TYPES.map((t) => (

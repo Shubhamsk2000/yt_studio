@@ -18,7 +18,8 @@
 # Several keys for one provider: GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3... in .env. The next key is
 # used when one runs out of quota or is refused (quota is counted per key and model).
 #
-# Task names: shorts.select, shorts.refine
+# Task names: shorts.select, shorts.refine (moments), shorts.story (story shorts: incidents + condensing),
+# shorts.watch (a video model watches each story cut: needs video, so Gemini via media:)
 
 fallback: auto
 

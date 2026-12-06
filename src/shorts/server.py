@@ -23,6 +23,7 @@ from common import ffmpeg
 from common.paths import DATA_DIR, resolve
 from common.sysinfo import free_disk_gb
 
+from .channels import get_channel, list_channels
 from .config import (LAYOUT_FILE, LAYOUT_KEYS, VIDEO_TYPES, Config, load_config, load_job_layout, load_job_options, save_local,
                      with_job_layout)
 from .models import Focus, Selection, Transcript, VideoMeta, load_json, save_json
@@ -622,6 +623,7 @@ CLIP_LENGTHS = {"short": (15.0, 35.0), "long": (30.0, 60.0)}  # None = the Setti
 class JobOptions(BaseModel):
     """Chosen in the New project dialog. None everywhere = the Settings defaults (as before the dialog)."""
     video_type: VideoType | None = None
+    channel: str | None = None                        # configs/channels/<id>.yaml the shorts are for
     screen_layout: Literal["split", "pip"] | None = None  # gameplay only: how the facecam is shown
     background: Literal["blur", "tweet"] | None = None
     clip_length: Literal["short", "long"] | None = None
@@ -638,6 +640,11 @@ def _options_file(o: JobOptions, cfg: Config) -> dict:
     """layout.json for a new project. Only a gameplay video gets a facecam layout: on every other kind the
     facecam detection is off ("track"), so an inset or a graphic is never shown as a cam box."""
     data: dict[str, Any] = {}
+    ch = get_channel(o.channel or "")
+    if ch is not None:
+        data["channel"] = ch.id
+        if not o.video_type and ch.video_type in VIDEO_TYPES:
+            o = o.model_copy(update={"video_type": ch.video_type})
     if o.video_type:
         data["video_type"] = o.video_type
         data["screen_layout"] = (o.screen_layout or (cfg.reframe.screen_layout if cfg.reframe.screen_layout != "track"
@@ -671,6 +678,7 @@ class JobView(JobState):
     focus: Focus | None = None     # the focus note in effect for the next pick
     picked_focus: Focus | None = None  # the note the current picks were made with
     progress: float = 0.0          # 0-1, stages weighted by their typical share of the run
+    channel: str | None = None     # the channel this project's shorts are for (None = made before channels)
     server_time: str = ""          # lets the browser show elapsed times without clock skew
 
 
@@ -859,7 +867,20 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
     def view(job: JobState) -> JobView:
         d = cfg.workspace() / job.id
         return JobView(**job.model_dump(), stats=job_stats(d), progress=weighted_progress(job.stages),
-                       server_time=_now(), focus=select.load_focus(d), picked_focus=_picked_focus(d))
+                       server_time=_now(), focus=select.load_focus(d), picked_focus=_picked_focus(d),
+                       channel=load_job_options(d).get("channel") or None)
+
+    @router.get("/channels")
+    def channels():
+        """The channels the studio makes shorts for (configs/channels/*.yaml) and how many projects each has."""
+        counts: dict[str, int] = {}
+        for j in store.all():
+            cid = load_job_options(cfg.workspace() / j.id).get("channel")
+            if cid:
+                counts[cid] = counts.get(cid, 0) + 1
+        return [{"id": c.id, "name": c.name, "handle": c.handle, "url": c.url, "language": c.language,
+                 "niche": c.niche, "format": c.format, "style": c.style, "video_type": c.video_type or None,
+                 "projects": counts.get(c.id, 0)} for c in list_channels()]
 
     @router.get("/jobs", response_model=list[JobView])
     def list_jobs():
@@ -928,11 +949,11 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
                            screen_layout: Literal["split", "pip"] | None = None,
                            background: Literal["blur", "tweet"] | None = None,
                            clip_length: Literal["short", "long"] | None = None,
-                           max_clips: int | None = None):
+                           max_clips: int | None = None, channel: str | None = None):
         """The browser streams a local video file as the request body; it is saved to data/shorts/uploads/
         (the job hard-links it, so no second copy on disk) and processed like a downloaded video."""
         options = JobOptions(video_type=video_type, screen_layout=screen_layout, background=background,
-                             clip_length=clip_length, max_clips=max_clips)
+                             clip_length=clip_length, max_clips=max_clips, channel=channel)
         name = Path(name).name
         suffix = Path(name).suffix.lower()
         if not name or name.startswith(".") or suffix not in UPLOAD_EXTS:
