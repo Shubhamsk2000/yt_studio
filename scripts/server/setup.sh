@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup of a fresh Ubuntu 24.04 server (AWS EC2) for Studio. Safe to run again.
 #
-#   cd ~/yt_video_gen && bash scripts/server/setup.sh
+#   cd ~/yt_studio && bash scripts/server/setup.sh
 #
 # Installs: ffmpeg, Node 22 (UI build + YouTube JS challenges), the Inter fonts (card + captions),
 # a 2 GB swap file, the Python venv, the built UI, and the `studio` systemd service (localhost:8000 only).

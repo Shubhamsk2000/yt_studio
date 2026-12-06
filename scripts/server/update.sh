@@ -58,6 +58,11 @@ if grep -q '^pyproject.toml$' <<<"$changed"; then
   say "Python dependencies changed: installing"
   PIP_CACHE_DIR="$APP_DIR/.cache/pip" .venv/bin/pip install -q -e ".[dev]"
 fi
+# YouTube changes its player every few weeks and an old yt-dlp then gets "Requested format is not available"
+# (only storyboard images): keep yt-dlp and its JS challenge solver current on every update
+say "Updating yt-dlp"
+PIP_CACHE_DIR="$APP_DIR/.cache/pip" .venv/bin/pip install -q -U "yt-dlp[default]" \
+  || echo "    yt-dlp update failed (no network?): keeping $(.venv/bin/yt-dlp --version)"
 if grep -q '^web/' <<<"$changed" || [[ ! -f web/studio/dist/index.html ]]; then
   say "Web UI changed: building"
   (cd web && npm ci --cache "$APP_DIR/.cache/npm" --no-audit --no-fund --silent && npm run build --silent)

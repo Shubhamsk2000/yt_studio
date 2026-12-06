@@ -20,7 +20,7 @@ export function Logo() {
         <rect x="10" y="6" width="12" height="20" rx="3" fill="none" strokeWidth="2" className="stroke-bg" />
         <path d="M14 13v6l5-3z" className="fill-accent" />
       </svg>
-      <span className="text-[15px] font-semibold tracking-tight">Shorts Studio</span>
+      <span className="text-[15px] font-semibold tracking-tight">YT Studio</span>
     </span>
   );
 }
