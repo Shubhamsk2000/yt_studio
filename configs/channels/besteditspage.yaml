@@ -1,4 +1,4 @@
-# One file per YouTube channel the studio makes shorts for. The file name is the channel's id.
+# A starter channel: copied to data/channels/ the first time the studio starts, then edited on the Channels page.
 # Everything here applies to that channel's projects only; `settings:` overrides configs/shorts.yaml.
 
 name: Best Edits

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
@@ -23,7 +24,7 @@ from common import ffmpeg
 from common.paths import DATA_DIR, resolve
 from common.sysinfo import free_disk_gb
 
-from .channels import get_channel, list_channels
+from .channels import TEMPLATES, Channel, delete_channel, free_id, get_channel, list_channels, save_channel
 from .config import (LAYOUT_FILE, LAYOUT_KEYS, VIDEO_TYPES, Config, load_config, load_job_layout, load_job_options, save_local,
                      with_job_layout)
 from .models import Focus, Selection, Transcript, VideoMeta, load_json, save_json
@@ -623,7 +624,7 @@ CLIP_LENGTHS = {"short": (15.0, 35.0), "long": (30.0, 60.0)}  # None = the Setti
 class JobOptions(BaseModel):
     """Chosen in the New project dialog. None everywhere = the Settings defaults (as before the dialog)."""
     video_type: VideoType | None = None
-    channel: str | None = None                        # configs/channels/<id>.yaml the shorts are for
+    channel: str | None = None                        # data/channels/<id>.yaml the shorts are for
     screen_layout: Literal["split", "pip"] | None = None  # gameplay only: how the facecam is shown
     background: Literal["blur", "tweet"] | None = None
     clip_length: Literal["short", "long"] | None = None
@@ -870,17 +871,97 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
                        server_time=_now(), focus=select.load_focus(d), picked_focus=_picked_focus(d),
                        channel=load_job_options(d).get("channel") or None)
 
+    def channel_stats() -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for j in store.all():
+            d = cfg.workspace() / j.id
+            cid = load_job_options(d).get("channel")
+            if not cid:
+                continue
+            st = job_stats(d)
+            t = out.setdefault(cid, {"projects": 0, "clips": 0, "approved": 0, "exported": 0, "last_project_at": None})
+            t["projects"] += 1
+            t["clips"] += st.clips
+            t["approved"] += st.approved
+            t["exported"] += st.exported
+            t["last_project_at"] = max(t["last_project_at"] or "", j.created_at)
+        return out
+
+    def channel_view(c: Channel, stats: dict) -> dict:
+        empty = {"projects": 0, "clips": 0, "approved": 0, "exported": 0, "last_project_at": None}
+        settings_yaml = yaml.safe_dump(c.settings, sort_keys=False, allow_unicode=True) if c.settings else ""
+        return {**c.model_dump(), "video_type": c.video_type or None, "settings_yaml": settings_yaml,
+                **stats.get(c.id, empty)}
+
     @router.get("/channels")
     def channels():
-        """The channels the studio makes shorts for (configs/channels/*.yaml) and how many projects each has."""
-        counts: dict[str, int] = {}
-        for j in store.all():
-            cid = load_job_options(cfg.workspace() / j.id).get("channel")
-            if cid:
-                counts[cid] = counts.get(cid, 0) + 1
-        return [{"id": c.id, "name": c.name, "handle": c.handle, "url": c.url, "language": c.language,
-                 "niche": c.niche, "format": c.format, "style": c.style, "video_type": c.video_type or None,
-                 "projects": counts.get(c.id, 0)} for c in list_channels()]
+        """The channels the studio makes shorts for (data/channels/*.yaml), with their projects' totals."""
+        stats = channel_stats()
+        return [channel_view(c, stats) for c in list_channels()]
+
+    @router.get("/channels-meta")
+    def channels_meta():
+        """What a channel can be set to: styles, formats, video kinds, languages, templates for a new one."""
+        return {
+            "styles": [
+                {"id": "viral", "label": "Viral", "blurb": "Fast and loud, like the big edit channels",
+                 "features": ["Zoom cuts every ~2.5 s", "Punch-in zooms", "Flashes and sound effects",
+                              "Slow-mo instant replay", "On-screen action notes", "Punchier colours"]},
+                {"id": "clean", "label": "Clean", "blurb": "Calm and readable, lets people talk",
+                 "features": ["Word-by-word captions", "Face tracking", "No added effects"]},
+            ],
+            "formats": [
+                {"id": "story", "label": "Story", "blurb": "Each short condenses one whole incident into hook, "
+                 "build-up, payoff and reaction (25-55 s)"},
+                {"id": "moments", "label": "Moments", "blurb": "Each short is one continuous stretch of the video, "
+                 "pauses cut (best for podcasts and gameplay)"},
+            ],
+            "video_types": [{"id": k, "label": k.capitalize(), "blurb": v} for k, v in VIDEO_TYPES.items()],
+            "languages": [{"id": "en", "label": "English"}, {"id": "hi", "label": "Hindi"},
+                          {"id": "", "label": "Detect automatically"}],
+            "templates": TEMPLATES,
+        }
+
+    def _channel_fields(body: dict) -> dict:
+        out = {k: v for k, v in body.items() if k in Channel.model_fields and k != "id"}
+        if out.get("video_type") is None:
+            out["video_type"] = ""
+        if isinstance(body.get("settings_yaml"), str):   # the Advanced box on the Channels page
+            try:
+                out["settings"] = yaml.safe_load(body["settings_yaml"]) or {}
+            except yaml.YAMLError as e:
+                raise ValueError(f"Advanced settings aren't valid YAML: {str(e).splitlines()[0]}") from None
+        return out
+
+    def _channel_error(e: Exception) -> HTTPException:
+        return HTTPException(422, str(e).splitlines()[0] if isinstance(e, ValueError) else f"Invalid channel: {e}")
+
+    @router.post("/channels", status_code=201)
+    def create_channel(body: dict):
+        """A new channel; its id comes from the name (made unique)."""
+        try:
+            ch = Channel.model_validate({**_channel_fields(body), "id": free_id(str(body.get("name") or ""))})
+            save_channel(ch)
+        except Exception as e:  # noqa: BLE001
+            raise _channel_error(e) from None
+        return channel_view(ch, {})
+
+    @router.put("/channels/{channel_id}")
+    def update_channel(channel_id: str, body: dict):
+        if get_channel(channel_id) is None:
+            raise HTTPException(404, "No such channel")
+        try:
+            ch = Channel.model_validate({**_channel_fields(body), "id": channel_id})
+            save_channel(ch)
+        except Exception as e:  # noqa: BLE001
+            raise _channel_error(e) from None
+        return channel_view(ch, channel_stats())
+
+    @router.delete("/channels/{channel_id}", status_code=204)
+    def remove_channel(channel_id: str):
+        """Its projects stay (they keep their shorts, and go on as "No channel")."""
+        if not delete_channel(channel_id):
+            raise HTTPException(404, "No such channel")
 
     @router.get("/jobs", response_model=list[JobView])
     def list_jobs():

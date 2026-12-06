@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { CircleAlert, Search, X } from "lucide-react";
-import { cx, fmtDuration, plural, useStored, usePoll } from "@kit/lib";
+import { cx, fmtDuration, Link, plural, useStored, usePoll } from "@kit/lib";
 import { Button, Select, Stat } from "@kit/ui";
 import type { Status } from "../../app/api";
-import { api, isActive, type Job } from "../api";
+import { api, isActive, type Channel, type Job } from "../api";
 import { JobCard } from "../components/JobCard";
 import { ModelPicker } from "../components/ModelPicker";
 import { UrlForm } from "../components/UrlForm";
+import { ChannelAvatar } from "../components/channel";
 
 type Filter = "all" | "active" | "review" | "done" | "problem";
 type Sort = "new" | "old" | "clips" | "title";
@@ -80,6 +81,7 @@ export function Home({ status }: { status?: Status }) {
           </p>
           <div className="fade-in mt-8 w-full">
             <UrlForm blocked={blocked} />
+            <ForChannel channels={channels.data} />
             <ModelPicker className="mt-3" center />
           </div>
         </div>
@@ -171,7 +173,7 @@ export function Home({ status }: { status?: Status }) {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
-            {shown.map((j) => <JobCard key={j.id} job={j} />)}
+            {shown.map((j) => <JobCard key={j.id} job={j} channelName={channels.data?.find((c) => c.id === j.channel)?.name} />)}
           </div>
         )}
         {jobs.stale && <p className="mt-6 text-center text-xs text-warn">Showing the last known state: {jobs.error}</p>}
@@ -180,5 +182,27 @@ export function Home({ status }: { status?: Status }) {
         )}
       </section>
     </>
+  );
+}
+
+/** Which channel the next project is for (the New project dialog starts with it picked). */
+function ForChannel({ channels }: { channels?: Channel[] }) {
+  const [id] = useStored<string>("new.channel", "");
+  if (!channels) return null;
+  if (!channels.length) {
+    return (
+      <p className="mt-3 text-sm text-muted">
+        Posting to more than one channel? <Link to="/channels" className="font-medium text-accent hover:underline">Add your channels</Link>
+      </p>
+    );
+  }
+  const c = channels.find((x) => x.id === id) ?? (id === "none" ? null : channels[0]);
+  return (
+    <p className="mt-3 flex items-center justify-center gap-2 text-sm text-muted">
+      {c ? <>Making shorts for <ChannelAvatar id={c.id} name={c.name} size="sm" className="ring-0" />
+        <span className="font-medium text-fg">{c.name}</span></> : "Not for a particular channel"}
+      <span className="text-faint">·</span>
+      <Link to="/channels" className="font-medium text-accent hover:underline">{channels.length > 1 ? "Channels" : "Manage"}</Link>
+    </p>
   );
 }

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, Clapperboard, LoaderCircle, Settings, WifiOff } from "lucide-react";
+import { Activity, Clapperboard, LoaderCircle, Settings, Tv, WifiOff } from "lucide-react";
 import { cx, Link } from "@kit/lib";
 import { jobHref } from "../shorts/api";
 import { KIND_LABEL, type Status } from "./api";
 
-export type Section = "projects" | "settings" | "system" | "none";
+export type Section = "projects" | "channels" | "settings" | "system" | "none";
 
 const NAV: { key: Section; to: string; label: string; icon: ReactNode }[] = [
   { key: "projects", to: "/", label: "Projects", icon: <Clapperboard className="size-4" /> },
+  { key: "channels", to: "/channels", label: "Channels", icon: <Tv className="size-4" /> },
   { key: "settings", to: "/settings", label: "Settings", icon: <Settings className="size-4" /> },
   { key: "system", to: "/system", label: "System", icon: <Activity className="size-4" /> },
 ];

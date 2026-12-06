@@ -246,7 +246,7 @@ class CardCfg(_Strict):
 
 
 class ChannelCfg(_Strict):
-    """The YouTube channel a project's shorts are made for (configs/channels/<id>.yaml). Told to the AI."""
+    """The YouTube channel a project's shorts are made for (data/channels/<id>.yaml). Told to the AI."""
     id: str = ""
     name: str = ""
     handle: str = ""
