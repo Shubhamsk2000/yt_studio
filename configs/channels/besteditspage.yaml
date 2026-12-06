@@ -1,0 +1,42 @@
+# One file per YouTube channel the studio makes shorts for. The file name is the channel's id.
+# Everything here applies to that channel's projects only; `settings:` overrides configs/shorts.yaml.
+
+name: Best Edits
+handle: "@BestEditsPage"
+url: https://www.youtube.com/@BestEditsPage
+language: en
+niche: >-
+  The funniest moments of the biggest US YouTubers and streamers (MrBeast, iShowSpeed, Kai Cenat and the like):
+  fails, pranks, savage replies, chaotic reactions and wholesome surprises, each told as a complete mini story.
+creators: [MrBeast, iShowSpeed, Kai Cenat, Karl, Chandler, Nolan, Tareq, Adin Ross, Duke Dennis, Jynxzi, Agent 00]
+
+# story = each short is condensed from one whole incident (hook -> build-up -> payoff -> reaction)
+format: story
+style: viral
+video_type: talking
+
+title_style: >-
+  Promise the emotion or the payoff, don't describe the scene. Name the creator when it helps.
+  At most 55 characters, then 1-2 emojis that match the feeling (😭 💀 😂 🔥 💔 🥶).
+title_examples:
+  - "The ENDING is crazy 💀🔥"
+  - "Speed did Kai dirty 😭😭"
+  - "Even Bodyguard Got Confused 😂😂"
+  - "iShowSpeed did NOT see that coming 💀💀"
+  - "MrBeast Ruins SpaceX For Elon Musk! 😭😂"
+  - "Bro Ragebaited The Final Boss! 💀"
+hashtags: ["#shorts", "#funny"]
+
+# YouTube channels this channel clips from (used to find new videos)
+sources:
+  - https://www.youtube.com/@MrBeast
+  - https://www.youtube.com/@IShowSpeed
+  - https://www.youtube.com/@KaiCenat
+
+settings:
+  reframe:
+    fit_fraction: 0.9       # always full-screen like the big edit channels: crop to the faces, rarely "whole frame over blur"
+  audio:
+    loudness_lufs: -11      # the big edit channels play louder than -14
+  cold_open:
+    enabled: false

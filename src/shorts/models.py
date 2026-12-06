@@ -67,6 +67,12 @@ class ClipScores(BaseModel):
         return round(0.35 * self.hook + 0.25 * self.standalone + 0.25 * self.payoff + 0.15 * self.energy, 1)
 
 
+class Action(BaseModel):
+    """An on-screen note of what happens ("*TIPS $1,000*"), shown at source time t."""
+    t: float
+    text: str
+
+
 class Clip(BaseModel):
     id: str             # stable hash of the time range: same range -> same id across reruns
     rank: int
@@ -92,6 +98,15 @@ class Clip(BaseModel):
     focus_match: bool | None = None  # matches the creator's focus note (None = no note was given)
     hook_y: float | None = None  # hook banner's vertical centre set in the editor (fraction of the height);
                                  # None = the settings' position (moved below a top facecam when needed)
+    # story shorts (select.mode "story"): one incident condensed from many pieces
+    mode: str = "moment"         # "moment" | "story"
+    pieces: list[list[float]] = []  # kept parts in source seconds, in order (start/end span them all)
+    beats: list[str] = []        # the beat of each piece: hook, build, payoff, reaction
+    actions: list[Action] = []   # on-screen action notes
+    key_t: float | None = None   # the key moment (source seconds): punch-in, hit sound
+    replay: list[float] = []     # [a, b] source seconds replayed in slow motion at the end ([] = none)
+    emotion: str = ""            # funny, hype, wholesome, sad, shock...
+    watched: bool = False        # a video model checked the cut and placed the action notes
 
     @property
     def duration(self) -> float:

@@ -13,10 +13,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import CaptionCfg, Config, HookCfg, with_job_layout
+from ..config import CaptionCfg, Config, HookCfg, StyleCfg, with_job_layout
 from ..text import merge_fragments
 from ..models import Clip, Selection, Transcript, VideoMeta, load_json
 from common.progress import Reporter
+from . import fx as fxmod
 from . import pacing
 from .canvas import canvas
 from . import framing
@@ -63,7 +64,7 @@ def run(job_dir: Path, cfg: Config, *, report: Reporter | None = None) -> str:
     for i, c in enumerate(sel.clips):
         report(i / max(len(sel.clips), 1), f"Clip {i + 1}/{len(sel.clips)}")
         keep, flash, n = build_clip(job_dir, cfg, t, meta, c)
-        if keep or flash:
+        if pacing.edits_path(job_dir, c).exists():  # cuts, a cold open or an effects plan
             wanted_edits.add(pacing.edits_path(job_dir, c).name)
         if keep:
             cut_s += c.duration - pacing.kept_duration(keep, c.duration)
@@ -99,16 +100,19 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
              if cfg.pacing.enabled or cfg.cold_open.enabled else None)
     if cfg.pacing.enabled:
         keep = pacing.keep_segments(spoken_spans(t, c), c.duration, cfg.pacing, audio)
-    flash = pacing.flash_window(c, t, audio, cfg.cold_open)
-    pacing.save_edits(job_dir, c, keep, flash)
+    keep = pacing.story_keep(c, keep)
+    flash = pacing.flash_window(c, t, audio, cfg.cold_open) if not c.pieces else None
     lead = flash[1] - flash[0] if flash else 0.0   # the cold open plays before the clip's own timeline
 
-    lines = build_lines(edit_words(clip_words(t, c, cc), keep, c.duration, cc, lead), cc) if cc.enabled else []
+    words = edit_words(clip_words(t, c, cc), keep, c.duration, cc, lead)
+    fx = fxmod.plan(c, keep, lead, cfg.style, [w.start for w in words])
+    pacing.save_edits(job_dir, c, keep, flash, fx.to_dict() if fx.active else None)
+    lines = build_lines(words, cc) if cc.enabled else []
     hook = hook_text(c) if cfg.hook.enabled and (c.show_hook or not cfg.hook.auto) else ""
     if cv.framed:
         hook = ""  # the tweet text is the hook
     p = ass_path(job_dir, c)
-    if not lines and not hook:
+    if not lines and not hook and not fx.actions and not cfg.style.watermark and not fx.replay:
         p.unlink(missing_ok=True)
         return keep, flash, 0
     plan, seam, line_y = _placer(job_dir, cfg, meta, c, keep, lead)
@@ -127,7 +131,8 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
             elif (y := seam(sh)) is not None:  # below the caption line that sits on the seam
                 bottoms.append(y + round(cc.size * 0.6))
         hook_min_y = max(bottoms) if bottoms else None
-    text = to_ass(lines, cc, hook, cfg.hook, line_y, lead=lead, hook_min_y=hook_min_y, hook_y=c.hook_y)
+    text = to_ass(lines, cc, hook, cfg.hook, line_y, lead=lead, hook_min_y=hook_min_y, hook_y=c.hook_y,
+                  fx=fx, st=cfg.style)
     if not p.exists() or p.read_text() != text:  # unchanged files keep their render cache valid
         p.write_text(text)
     return keep, flash, len(lines)
@@ -195,7 +200,7 @@ def preview(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip) -> dict:
     if not cc.enabled or not (job_dir / "transcript.json").exists():
         return style
     keep, flash = pacing.load_edits(job_dir, c)
-    if not cfg.pacing.enabled:
+    if not cfg.pacing.enabled and not c.pieces:
         keep = None
     if not cfg.cold_open.enabled:
         flash = None
@@ -233,6 +238,8 @@ def edit_words(words: list[CapWord], keep: list[tuple[float, float]] | None, dur
     """Move caption words onto the output timeline: pauses removed, and `lead` seconds of cold open in front."""
     if not keep and not lead:
         return words
+    if keep:  # words inside a cut (a story's dropped lines) are not shown, not squeezed onto the cut point
+        words = [w for w in words if any(a - 0.05 <= (w.start + w.end) / 2 <= b + 0.05 for a, b in keep)]
     moved = [CapWord(w.text, pacing.remap(w.start, keep) + lead, pacing.remap(w.end, keep) + lead,
                      w.sentence_start, w.emphasis, w.ends_clause) for w in words]
     return fix_timing(moved, pacing.kept_duration(keep, dur) + lead, cc.min_word_s)
@@ -383,8 +390,10 @@ def wrap(text: str, max_chars: int) -> list[str]:
 
 
 def to_ass(lines: list[CapLine], cc: CaptionCfg, hook: str = "", hc: HookCfg | None = None,
-           line_y=None, lead: float = 0.0, hook_min_y: int | None = None, hook_y: float | None = None) -> str:
+           line_y=None, lead: float = 0.0, hook_min_y: int | None = None, hook_y: float | None = None,
+           fx: "fxmod.FxPlan | None" = None, st: StyleCfg | None = None) -> str:
     hc = hc or HookCfg()
+    st = st or StyleCfg()
     margin_v = round(H * (1 - cc.position))
     head = f"""[Script Info]
 ScriptType: v4.00+
@@ -398,6 +407,8 @@ YCbCr Matrix: TV.709
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{cc.font},{cc.size},{_ass_color(cc.text_color)},{_ass_color(cc.text_color)},&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,{cc.outline:g},{cc.shadow:g},2,70,70,{margin_v},1
 Style: Hook,{hc.font},{hc.size},{_ass_color(hc.text_color)},{_ass_color(hc.text_color)},{_ass_color(hc.box_color)},&H80000000,0,0,0,0,100,100,0,0,3,16,0,5,60,60,0,1
+Style: Act,{cc.font},{st.action_size},{_ass_color(st.action_color)},{_ass_color(st.action_color)},&H00000000,&H50000000,0,0,0,0,100,100,1,0,1,8,4,2,60,60,0,1
+Style: Mark,{cc.font},34,&H70FFFFFF,&H70FFFFFF,&H90000000,&H00000000,0,0,0,0,100,100,1,0,1,2,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -435,4 +446,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 else:
                     parts.append(w.text)
             events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{pos}{' '.join(parts)}")
+    events += style_events(fx, st, lead)
     return head + "\n".join(events) + "\n"
+
+
+def style_events(fx: "fxmod.FxPlan | None", st: StyleCfg, lead: float = 0.0) -> list[str]:
+    """Action notes ("*TIPS $1,000*", popping in with a glow), the replay label and the watermark."""
+    if fx is None:
+        return []
+    out = []
+    y = round(st.action_y * H)
+    glow = "&H00000000"  # black outline (a coloured one washes out on bright scenes), softened a little
+    for t, text in fx.actions:
+        body = display_text(text, True)
+        out.append(f"Dialogue: 2,{_ts(t)},{_ts(min(t + st.action_s, fx.total))},Act,,0,0,0,,"
+                   f"{{\\an2\\pos({W // 2},{y})\\3c{glow}\\blur2\\fscx60\\fscy60\\t(0,120,\\fscx112\\fscy112)"
+                   f"\\t(120,200,\\fscx100\\fscy100)\\fad(40,160)}}{body}")
+    if fx.replay:
+        out.append(f"Dialogue: 2,{_ts(fx.total)},{_ts(fx.length)},Act,,0,0,0,,"
+                   f"{{\\an8\\pos({W // 2},{round(0.2 * H)})\\3c{glow}\\blur2\\fad(60,120)}}{fxmod.REPLAY_LABEL}")
+    if st.watermark:
+        mark = display_text(st.watermark, False)
+        out.append(f"Dialogue: 0,{_ts(0)},{_ts(fx.length)},Mark,,0,0,0,,"
+                   f"{{\\an5\\pos({W // 2},{round(st.watermark_y * H)})}}{mark}")
+    return out

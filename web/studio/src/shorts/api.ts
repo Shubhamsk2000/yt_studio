@@ -35,10 +35,25 @@ export type ClipLength = "short" | "long";
 /** Choices from the New project dialog (undefined = the Settings default). */
 export interface JobOptions {
   video_type?: VideoType;
+  channel?: string;
   screen_layout?: "split" | "pip";
   background?: Background;
   clip_length?: ClipLength;
   max_clips?: number;
+}
+
+/** A YouTube channel the studio makes shorts for (configs/channels/<id>.yaml). */
+export interface Channel {
+  id: string;
+  name: string;
+  handle: string;
+  url: string;
+  language: string;
+  niche: string;
+  format: "moments" | "story";
+  style: string;
+  video_type: VideoType | null;
+  projects: number;
 }
 
 /** What a pasted link is, before anything is downloaded. */
@@ -96,6 +111,7 @@ export interface Job {
   server_time: string;
   focus: Focus | null;        // applies to the next pick
   picked_focus: Focus | null; // the current picks were made with this
+  channel: string | null; // the channel these shorts are for (null = made before channels)
 }
 
 export interface Check {
@@ -335,6 +351,7 @@ const J = (id: string) => `${S}/jobs/${encodeURIComponent(id)}`;
 export const api = {
   system: () => request<SystemInfo>(`${S}/system`, { timeoutMs: 20000 }),
   jobs: () => request<Job[]>(`${S}/jobs`),
+  channels: () => request<Channel[]>(`${S}/channels`),
   job: (id: string) => request<Job>(J(id)),
   log: (id: string, after = -1) => request<LogPage>(`${J(id)}/log?after=${after}`),
   probe: (url: string) => request<Probe>(`${S}/probe?url=${encodeURIComponent(url)}`, { timeoutMs: 90000 }),

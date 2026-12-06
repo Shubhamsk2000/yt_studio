@@ -67,6 +67,15 @@ def run_checks(cfg: Config) -> list[Check]:
              for p in load_llm_config().providers.values() if p.api_key_env and p.has_key()]
     checks.append(Check("AI API keys", bool(keyed), ", ".join(keyed) if keyed else
                         "none in .env (GEMINI_API_KEY or NVIDIA_API_KEY): moments can't be picked", required=False))
+    from .channels import broken_channels, list_channels
+    chans, broken = list_channels(), broken_channels()
+    checks.append(Check("Channels", not broken,
+                        (", ".join(c.name for c in chans) or "none: add configs/channels/<id>.yaml")
+                        + (f" · can't read {', '.join(broken)}" if broken else ""), required=False))
+    from common.paths import PROJECT_ROOT
+    sfx = [n for n in ("whoosh", "hit", "pop") if not (PROJECT_ROOT / "assets" / "sfx" / f"{n}.wav").exists()]
+    checks.append(Check("Sound effects", not sfx, "assets/sfx" if not sfx else
+                        f"missing {', '.join(sfx)}: python scripts/make_sfx.py", required=False))
     return checks
 
 

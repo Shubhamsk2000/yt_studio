@@ -31,6 +31,14 @@ def edits_path(job_dir: Path, clip: Clip) -> Path:
     return job_dir / EDITS_DIR / f"{clip.id}.json"
 
 
+def load_fx(job_dir: Path, clip: Clip) -> dict | None:
+    """The edit-effects plan the captions stage saved with the edits (fx.FxPlan.to_dict), or None."""
+    p = edits_path(job_dir, clip)
+    if not p.exists():
+        return None
+    return json.loads(p.read_text()).get("fx") or None
+
+
 def load_edits(job_dir: Path, clip: Clip) -> tuple[list[Span] | None, Span | None]:
     """(kept segments, cold-open flash), both clip-relative seconds. None = keep everything / no flash."""
     p = edits_path(job_dir, clip)
@@ -46,9 +54,10 @@ def load_keep(job_dir: Path, clip: Clip) -> list[Span] | None:
     return load_edits(job_dir, clip)[0]
 
 
-def save_edits(job_dir: Path, clip: Clip, keep: list[Span] | None, flash: Span | None = None) -> None:
+def save_edits(job_dir: Path, clip: Clip, keep: list[Span] | None, flash: Span | None = None,
+               fx: dict | None = None) -> None:
     p = edits_path(job_dir, clip)
-    if keep is None and flash is None:
+    if keep is None and flash is None and not fx:
         p.unlink(missing_ok=True)
         return
     p.parent.mkdir(exist_ok=True)
@@ -57,6 +66,8 @@ def save_edits(job_dir: Path, clip: Clip, keep: list[Span] | None, flash: Span |
         d["keep"] = [[round(a, 3), round(b, 3)] for a, b in keep]
     if flash:
         d["flash"] = [round(flash[0], 3), round(flash[1], 3)]
+    if fx:
+        d["fx"] = fx
     text = json.dumps(d)
     if not p.exists() or p.read_text() != text:  # unchanged file keeps the render cache valid
         p.write_text(text)
@@ -196,6 +207,27 @@ def keep_segments(words: list[tuple[float, float]], dur: float, pc: PacingCfg,
     if t < dur:
         keep.append((t, dur))
     return [(round(a, 3), round(b, 3)) for a, b in keep if b - a > 0.01]
+
+
+def story_keep(clip: Clip, keep: list[Span] | None) -> list[Span] | None:
+    """A story clip plays only its pieces: the pause cuts (keep) applied inside them. Moments: keep as is."""
+    if not clip.pieces:
+        return keep
+    pk = [(round(a - clip.start, 3), round(b - clip.start, 3)) for a, b in clip.pieces]
+    return intersect(pk, keep) if keep else pk
+
+
+def intersect(a: list[Span], b: list[Span]) -> list[Span]:
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        lo, hi = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if hi - lo > 0.01:
+            out.append((round(lo, 3), round(hi, 3)))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
 
 
 def remap(t: float, keep: list[tuple[float, float]] | None) -> float:

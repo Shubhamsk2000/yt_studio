@@ -32,6 +32,8 @@ export function Home({ status }: { status?: Status }) {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useStored<Filter>("projects.filter", "all");
   const [sort, setSort] = useStored<Sort>("projects.sort", "new");
+  const [channel, setChannel] = useStored<string>("projects.channel", "all");
+  const channels = usePoll(api.channels, () => 60000, "channels");
 
   const missing = system.data && !system.data.ready ? system.data.checks.filter((c) => c.required && !c.ok) : [];
   const lowDisk = status && status.disk_free_gb < 3;
@@ -58,8 +60,9 @@ export function Home({ status }: { status?: Status }) {
     const needle = q.trim().toLowerCase();
     return (list ?? [])
       .filter((j) => f.test(j) && (!needle || j.title.toLowerCase().includes(needle) || j.id.toLowerCase().includes(needle)))
+      .filter((j) => channel === "all" || (channel === "none" ? !j.channel : j.channel === channel))
       .sort(SORTS[sort] ?? SORTS.new);
-  }, [list, filter, q, sort]);
+  }, [list, filter, q, sort, channel]);
 
   return (
     <>
@@ -124,6 +127,13 @@ export function Home({ status }: { status?: Status }) {
                   );
                 })}
               </div>
+              {(channels.data?.length ?? 0) > 0 && (
+                <Select value={channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel" className="w-auto">
+                  <option value="all">All channels</option>
+                  {channels.data!.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  <option value="none">No channel</option>
+                </Select>
+              )}
               <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Sort" className="w-auto">
                 <option value="new">Newest</option>
                 <option value="old">Oldest</option>

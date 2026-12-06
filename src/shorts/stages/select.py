@@ -255,7 +255,9 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, force: bool = False,
     if out.exists() and not force:
         sel = load_json(Selection, out)
         # an offline pick is a stopgap: try the AI again on the next run; a new focus note picks again
-        if (sel.source == "gemini" or not _has_key()) and _same_focus(sel.focus, focus):
+        story = bool(sel.clips) and all(c.mode == "story" for c in sel.clips)
+        same_mode = not sel.clips or story == (cfg.select.mode == "story")
+        if (sel.source == "gemini" or not _has_key()) and _same_focus(sel.focus, focus) and same_mode:
             return sel, describe(sel, cached=True)
 
     t = load_json(Transcript, job_dir / "transcript.json")
@@ -267,8 +269,13 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, force: bool = False,
         info = load_info(job_dir, meta, cfg) if cfg.select.use_heatmap or cfg.select.refine else None
         sig, marks = _audio(job_dir, t, cfg.select, force, report)
         try:
-            sel = _select_llm(t, meta, cfg.select, job_dir / CACHE_DIR, report, refresh=force, info=info, marks=marks,
-                              focus=focus)
+            if cfg.select.mode == "story":
+                from . import story
+                sel = story.select_stories(t, meta, cfg, job_dir / CACHE_DIR, report, refresh=force, info=info,
+                                           marks=marks, focus=focus)
+            else:
+                sel = _select_llm(t, meta, cfg.select, job_dir / CACHE_DIR, report, refresh=force, info=info,
+                                  marks=marks, focus=focus)
         except Exception as e:  # noqa: BLE001
             from common.llm import LLMError
             reason = str(e) if isinstance(e, LLMError) else f"{type(e).__name__}: {e}"

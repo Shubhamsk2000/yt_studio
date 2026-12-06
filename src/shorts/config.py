@@ -77,6 +77,15 @@ class SelectCfg(_Strict):
     burst_min_s: float = 0.75    # loud non-speech right after a line must last this long to count as a reaction
     heat_bonus: float = 1.5      # score bonus for clips viewers replayed most (0 = off)
     video_kind: str = ""         # what kind of video this is, told to the AI (set per video, see VIDEO_TYPES)
+    # "moments": one continuous stretch per short (pauses cut). "story": each short is condensed from one whole
+    # incident (several minutes) into 25-55 s made of many pieces: hook, build-up, payoff, reaction (story.py)
+    mode: Literal["moments", "story"] = "moments"
+    story_min_s: float = 22.0    # story shorts: length after condensing
+    story_max_s: float = 55.0
+    story_max_incident_min: float = 12.0  # longest incident a story is condensed from
+    story_watch: bool = True     # let a video model (Gemini) watch each story to add on-screen action captions
+    story_watch_height: int = 240  # proxy sent to the video model: height, frames per second
+    story_watch_fps: float = 1.0
 
 
 class ReframeCfg(_Strict):
@@ -236,6 +245,54 @@ class CardCfg(_Strict):
     center_y: float = 0.44           # vertical centre of the card (fraction of the height)
 
 
+class ChannelCfg(_Strict):
+    """The YouTube channel a project's shorts are made for (configs/channels/<id>.yaml). Told to the AI."""
+    id: str = ""
+    name: str = ""
+    handle: str = ""
+    language: str = "en"
+    niche: str = ""                  # what the channel posts, in one or two sentences
+    creators: list[str] = []         # people the channel covers (names spelled right, for the AI)
+    title_style: str = ""            # how titles are written
+    title_examples: list[str] = []   # real titles in the style the channel wants
+    hashtags: list[str] = []         # added to every description
+
+
+class StyleCfg(_Strict):
+    """How a short is edited on top of the cut: the "viral" preset looks like the big edit channels
+    (action captions, zoom cuts, punch-ins, flashes, sound effects, an instant replay). All off = plain cut."""
+    preset: str = "clean"
+    action_captions: bool = False    # on-screen notes of what happens ("*TIPS $1,000*"), from the AI
+    action_size: int = 84            # on a 1080x1920 canvas
+    action_color: str = "#FF3B3B"
+    action_y: float = 0.5            # bottom edge, fraction of the height (above the speech captions)
+    action_s: float = 1.3            # how long one shows
+    zoom_cuts: bool = False          # alternate the zoom at every cut and every few seconds of a long shot
+    zoom_amount: float = 1.12
+    zoom_every_s: float = 2.6        # a shot longer than this gets a zoom change at a word gap
+    punch_in: bool = False           # quick push-in on reactions and action moments
+    punch_amount: float = 1.22
+    flash: bool = False              # white flash on a change of beat (hook -> build-up -> payoff)
+    flash_s: float = 0.08
+    replay: bool = False             # slow-motion "instant replay" of the key moment at the end
+    replay_speed: float = 0.5
+    replay_max_s: float = 2.2        # source seconds replayed (at most)
+    grade: bool = False              # punchier colours
+    contrast: float = 1.08
+    saturation: float = 1.18
+    sfx: bool = False                # whoosh on beat changes, hit on the key moment (assets/sfx)
+    sfx_volume: float = 0.55
+    watermark: str = ""              # small channel handle on the video ("" = none)
+    watermark_y: float = 0.69
+
+
+STYLE_PRESETS: dict[str, dict] = {
+    "clean": {"preset": "clean"},
+    "viral": {"preset": "viral", "action_captions": True, "zoom_cuts": True, "punch_in": True, "flash": True,
+              "replay": True, "grade": True, "sfx": True},
+}
+
+
 class Config(_Strict):
     workspace_dir: Path = Path("data/shorts/workspace")
     download: DownloadCfg = DownloadCfg()
@@ -251,6 +308,8 @@ class Config(_Strict):
     audio: AudioCfg = AudioCfg()
     export: ExportCfg = ExportCfg()
     card: CardCfg = CardCfg()
+    channel: ChannelCfg = ChannelCfg()
+    style: StyleCfg = StyleCfg()
 
     def workspace(self) -> Path:
         return resolve(self.workspace_dir)
@@ -362,8 +421,20 @@ def load_job_layout(job_dir: Path) -> dict:
     return {k: v for k, v in data.items() if k in LAYOUT_KEYS}
 
 
+def with_job_channel(cfg: Config, job_dir: Path) -> Config:
+    """cfg with the settings of the channel this project belongs to (layout.json "channel") applied.
+    Idempotent; unchanged for a project without a channel (made before channels existed)."""
+    from .channels import channel_overrides, get_channel
+
+    ch = get_channel(str(load_job_options(job_dir).get("channel") or ""))
+    if ch is None or cfg.channel.id == ch.id:
+        return cfg
+    return Config.model_validate(merge(cfg.model_dump(mode="json"), channel_overrides(ch)))
+
+
 def with_job_layout(cfg: Config, job_dir: Path) -> Config:
-    """cfg with this video's layout overrides applied (idempotent; unchanged when it has none)."""
+    """cfg with this project's channel and its own layout overrides applied (idempotent)."""
+    cfg = with_job_channel(cfg, job_dir)
     over = load_job_layout(job_dir)
     if not over:
         return cfg
@@ -372,7 +443,8 @@ def with_job_layout(cfg: Config, job_dir: Path) -> Config:
 
 
 def with_job_select(cfg: Config, job_dir: Path) -> Config:
-    """cfg with this video's clip length / count and its kind (for the AI) applied."""
+    """cfg with this project's channel, clip length / count and its kind (for the AI) applied."""
+    cfg = with_job_channel(cfg, job_dir)
     data = load_job_options(job_dir)
     over = {k: v for k, v in data.items() if k in SELECT_KEYS}
     kind = VIDEO_TYPES.get(str(data.get("video_type") or ""), "")
