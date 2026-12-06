@@ -70,7 +70,7 @@ def run_checks(cfg: Config) -> list[Check]:
     from .channels import broken_channels, list_channels
     chans, broken = list_channels(), broken_channels()
     checks.append(Check("Channels", not broken,
-                        (", ".join(c.name for c in chans) or "none: add configs/channels/<id>.yaml")
+                        (", ".join(c.name for c in chans) or "none: add one on the Channels page")
                         + (f" · can't read {', '.join(broken)}" if broken else ""), required=False))
     from common.paths import PROJECT_ROOT
     sfx = [n for n in ("whoosh", "hit", "pop") if not (PROJECT_ROOT / "assets" / "sfx" / f"{n}.wav").exists()]

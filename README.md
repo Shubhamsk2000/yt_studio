@@ -75,8 +75,10 @@ is deleted. Whisper saves each 30 min chunk as it goes, so a stopped job resumes
 
 ## Channels
 
-Each YouTube channel the studio makes shorts for is one file: `configs/channels/<id>.yaml` (see
-`besteditspage.yaml`). A new project is made for a channel (New project dialog), and the channel decides:
+Manage them on the **Channels** page: add one from a template (funny creators, gameplay, Hindi creators, Hindi or
+English podcasts, or blank), edit it with a live preview, start a project for it. Each channel is one file,
+`data/channels/<id>.yaml` (not tracked by git; on first start it's seeded from the starters in `configs/channels/`).
+A new project is made for a channel (New project dialog), and the channel decides:
 
 - **format**: `moments` (one continuous stretch per short, pauses cut) or `story` (each short is one whole
   incident condensed into 22–55 s: hook → build-up → payoff → reaction, cut from many pieces in order)

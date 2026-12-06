@@ -2,8 +2,9 @@ import { CircleAlert, Film } from "lucide-react";
 import { isActive, jobHref, overallProgress, thumbnailUrl, type Job } from "../api";
 import { fmtDuration, fmtTime, Link, timeAgo } from "../lib";
 import { StatusBadge } from "./ui";
+import { ChannelAvatar } from "./channel";
 
-export function JobCard({ job }: { job: Job }) {
+export function JobCard({ job, channelName }: { job: Job; channelName?: string }) {
   const thumb = thumbnailUrl(job);
   const running = isActive(job.status);
   const s = job.stats;
@@ -37,7 +38,12 @@ export function JobCard({ job }: { job: Job }) {
         <h3 className="line-clamp-2 text-[15px] leading-snug font-medium tracking-tight group-hover:text-accent">{job.title}</h3>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
           <StatusBadge job={job} />
-          {job.channel && <span className="rounded-md bg-surface-2 px-1.5 py-px text-[11px] font-medium text-muted">{job.channel}</span>}
+          {job.channel && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-surface-2 py-px pr-2 pl-px text-[11px] font-medium text-muted">
+              <ChannelAvatar id={job.channel} name={channelName ?? job.channel} size="sm" className="size-4 text-[7px] ring-0" />
+              {channelName ?? job.channel}
+            </span>
+          )}
           <span>{timeAgo(job.created_at)}</span>
           {s.clips > 0 && (
             <span className="font-mono text-[11px]" title={`${s.approved} approved · ${s.rejected} rejected · ${toReview} to review · ${s.exported} exported in HD · ${fmtDuration(s.clip_seconds)} total`}>

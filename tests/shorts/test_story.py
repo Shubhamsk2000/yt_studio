@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import yaml
+import pytest
 
 from shorts.channels import channel_overrides, get_channel, list_channels
 from shorts.config import Config, StyleCfg, merge
@@ -159,3 +160,21 @@ def test_match_incident_accepts_codes_titles_and_order():
     assert story.match_incident("The secret ring — MrBeast sneaks Jim away", names) is names["I6"]
     assert story.match_incident("something else", names, position=1) is names["I6"]
     assert story.match_incident("something else", names) is None
+
+
+def test_channel_save_load_delete(tmp_path):
+    from shorts.channels import Channel, delete_channel, free_id, get_channel, list_channels, save_channel
+
+    ch = Channel(id=free_id("Hindi Podcast Clips!", tmp_path), name="Hindi Podcast Clips!", language="hi",
+                 settings={"audio": {"loudness_lufs": -12}})
+    assert ch.id == "hindi-podcast-clips"
+    save_channel(ch, tmp_path)
+    assert get_channel(ch.id, tmp_path) == ch
+    assert free_id("Hindi podcast clips", tmp_path) == "hindi-podcast-clips-2"
+    with pytest.raises(ValueError):
+        save_channel(ch.model_copy(update={"settings": {"audio": {"nope": 1}}}), tmp_path)
+    with pytest.raises(ValueError):
+        save_channel(ch.model_copy(update={"style": "unknown"}), tmp_path)
+    assert delete_channel(ch.id, tmp_path)
+    assert list_channels(tmp_path) == []
+    assert (tmp_path / ".deleted").is_dir()

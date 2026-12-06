@@ -42,18 +42,42 @@ export interface JobOptions {
   max_clips?: number;
 }
 
-/** A YouTube channel the studio makes shorts for (configs/channels/<id>.yaml). */
-export interface Channel {
-  id: string;
+/** A YouTube channel the studio makes shorts for (data/channels/<id>.yaml), edited on the Channels page. */
+export interface ChannelFields {
   name: string;
   handle: string;
   url: string;
   language: string;
   niche: string;
+  creators: string[];
   format: "moments" | "story";
   style: string;
   video_type: VideoType | null;
+  title_style: string;
+  title_examples: string[];
+  hashtags: string[];
+  watermark: boolean;
+  sources: string[];
+  settings_yaml: string;   // advanced overrides of configs/shorts.yaml, as YAML
+}
+
+export interface Channel extends ChannelFields {
+  id: string;
   projects: number;
+  clips: number;
+  approved: number;
+  exported: number;
+  last_project_at: string | null;
+}
+
+export interface ChannelOption { id: string; label: string; blurb?: string; features?: string[] }
+export interface ChannelTemplate { key: string; label: string; blurb: string; channel: Partial<ChannelFields> & { settings?: object } }
+export interface ChannelsMeta {
+  styles: ChannelOption[];
+  formats: ChannelOption[];
+  video_types: ChannelOption[];
+  languages: ChannelOption[];
+  templates: ChannelTemplate[];
 }
 
 /** What a pasted link is, before anything is downloaded. */
@@ -352,6 +376,10 @@ export const api = {
   system: () => request<SystemInfo>(`${S}/system`, { timeoutMs: 20000 }),
   jobs: () => request<Job[]>(`${S}/jobs`),
   channels: () => request<Channel[]>(`${S}/channels`),
+  channelsMeta: () => request<ChannelsMeta>(`${S}/channels-meta`),
+  createChannel: (c: ChannelFields) => request<Channel>(`${S}/channels`, json("POST", c)),
+  updateChannel: (id: string, c: ChannelFields) => request<Channel>(`${S}/channels/${encodeURIComponent(id)}`, json("PUT", c)),
+  deleteChannel: (id: string) => request<void>(`${S}/channels/${encodeURIComponent(id)}`, json("DELETE")),
   job: (id: string) => request<Job>(J(id)),
   log: (id: string, after = -1) => request<LogPage>(`${J(id)}/log?after=${after}`),
   probe: (url: string) => request<Probe>(`${S}/probe?url=${encodeURIComponent(url)}`, { timeoutMs: 90000 }),

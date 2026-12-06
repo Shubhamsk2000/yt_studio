@@ -10,6 +10,8 @@ import { SystemPage } from "./app/SystemPage";
 import { Home } from "./shorts/pages/Home";
 import { JobPage } from "./shorts/pages/JobPage";
 import { EditorPage } from "./shorts/pages/EditorPage";
+import { ChannelsPage } from "./shorts/pages/ChannelsPage";
+import { ChannelEditor } from "./shorts/pages/ChannelEditor";
 
 type Route = { section: Section; title: string; key: string; page: () => React.ReactNode };
 
@@ -63,6 +65,11 @@ function resolve(path: string, status: Status | undefined): Route {
   if ((m = path.match(/^\/jobs\/([^/]+)\/?$/))) {
     const id = decodeURIComponent(m[1]);
     return { section: "projects", title: "Project", key: `job-${id}`, page: () => <JobPage key={id} id={id} /> };
+  }
+  if (path === "/channels" || path === "/channels/") return { section: "channels", title: "Channels", key: "channels", page: () => <ChannelsPage /> };
+  if ((m = path.match(/^\/channels\/([^/]+)\/?$/))) {
+    const id = decodeURIComponent(m[1]);
+    return { section: "channels", title: id === "new" ? "New channel" : "Channel", key: `channel-${id}`, page: () => <ChannelEditor key={id} id={id} /> };
   }
   if (path.startsWith("/settings")) return { section: "settings", title: "Settings", key: "settings", page: () => <SettingsPage /> };
   if (path.startsWith("/system")) return { section: "system", title: "System", key: "system", page: () => <SystemPage status={status} /> };

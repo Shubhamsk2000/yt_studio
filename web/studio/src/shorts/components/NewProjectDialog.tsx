@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowRight, CircleAlert, Clapperboard, FileVideo, Gamepad2, Mic, Radio, Sparkles, Tv, Users } from "lucide-react";
+import { ArrowRight, CircleAlert, Clapperboard, FileVideo, Gamepad2, Mic, Radio, Sparkles, Users } from "lucide-react";
 import { Modal } from "@kit/feedback";
 import { Alert, Segmented, TextArea } from "@kit/ui";
+import { ChannelAvatar } from "./channel";
 import { cx, errorText, fmtBytes, fmtDuration, navigate, useStored } from "@kit/lib";
 import { api, jobHref, type Background, type Channel, type ClipLength, type Focus, type FocusMode, type JobOptions, type Probe, type VideoType } from "../api";
 import { Button, StatusBadge } from "./ui";
@@ -226,12 +227,12 @@ export function NewProjectDialog({ source, onClose, onStart, busy, error }: {
           {!existing && !probeErr && !loading && (
             <>
               {channels.length > 0 && (
-                <Section title="Which channel are these shorts for?" hint="Sets the style, the format and the titles">
+                <Section title="Which channel are these shorts for?" hint={<a href="/channels" target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">Manage channels ↗</a>}>
                   <div role="radiogroup" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {channels.map((c) => (
                       <Choice key={c.id} active={channelId === c.id} onClick={() => setChannelId(c.id)}>
                         <div className="flex items-start gap-3">
-                          <span className={cx("mt-0.5", channelId === c.id ? "text-accent" : "text-muted")}><Tv className="size-5" /></span>
+                          <ChannelAvatar id={c.id} name={c.name} className="size-8 text-xs ring-0" />
                           <span className="min-w-0">
                             <span className="block text-sm font-medium">{c.name} <span className="font-normal text-faint">{c.handle}</span></span>
                             <span className="mt-0.5 block text-xs leading-relaxed text-muted">
