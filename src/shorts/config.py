@@ -15,6 +15,7 @@ class _Strict(BaseModel):
 
 class DownloadCfg(_Strict):
     max_height: int = 2160
+    min_height: int = 720         # refuse anything below HD (short side): the project stops instead
     prefer_codec: str = "vp9"
     cookies_from_browser: str | None = None
     cookies_file: Path = Path("data/shorts/cookies.txt")  # used only if it exists
