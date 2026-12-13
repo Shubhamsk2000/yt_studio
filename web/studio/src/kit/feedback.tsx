@@ -114,7 +114,9 @@ export function Modal({
     };
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
-    requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[autofocus], input, textarea, button")?.focus());
+    // React's autoFocus writes no attribute: a field marked data-autofocus gets the focus, else the first control
+    requestAnimationFrame(() => (ref.current?.querySelector<HTMLElement>("[data-autofocus]")
+      ?? ref.current?.querySelector<HTMLElement>("[autofocus], input, textarea, button"))?.focus());
     return () => {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = "";

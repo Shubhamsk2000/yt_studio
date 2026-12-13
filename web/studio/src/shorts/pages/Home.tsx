@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { CircleAlert, Layers, Search, X } from "lucide-react";
 import { cx, fmtDuration, Link, plural, useStored, usePoll } from "@kit/lib";
 import { Button, Select, Stat } from "@kit/ui";
@@ -37,6 +37,7 @@ export function Home({ status }: { status?: Status }) {
   const [channel, setChannel] = useStored<string>("projects.channel", "all");
   const channels = usePoll(api.channels, () => 60000, "channels");
   const [compOpen, setCompOpen] = useState(false);
+  const closeComp = useCallback(() => setCompOpen(false), []);  // stable: see CompilationDialog
 
   const missing = system.data && !system.data.ready ? system.data.checks.filter((c) => c.required && !c.ok) : [];
   const lowDisk = status && status.disk_free_gb < 3;
@@ -93,7 +94,7 @@ export function Home({ status }: { status?: Status }) {
                 from the moments you already have
               </p>
             )}
-            <CompilationDialog open={compOpen} onClose={() => setCompOpen(false)} />
+            <CompilationDialog open={compOpen} onClose={closeComp} />
             <ForChannel channels={channels.data} />
             <ModelPicker className="mt-3" center />
           </div>

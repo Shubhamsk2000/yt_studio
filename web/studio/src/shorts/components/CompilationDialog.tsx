@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Layers } from "lucide-react";
 import { Modal } from "@kit/feedback";
 import { Segmented, Select, TextArea } from "@kit/ui";
@@ -25,6 +25,10 @@ export function CompilationDialog({ open, onClose }: { open: boolean; onClose: (
   const [channelId, setChannelId] = useStored<string>("new.channel", "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  // stable: the Modal moves focus back to the page whenever onClose changes (every keystroke would lose focus)
+  const close = useCallback(() => { if (!busyRef.current) onClose(); }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -50,10 +54,10 @@ export function CompilationDialog({ open, onClose }: { open: boolean; onClose: (
   }
 
   return (
-    <Modal open={open} onClose={() => !busy && onClose()} title="New compilation"
+    <Modal open={open} onClose={close} title="New compilation"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
           <Button onClick={() => submit()} loading={busy} disabled={theme.trim().length < 3}>
             <Layers className="size-4" /> Build it
           </Button>
@@ -65,7 +69,7 @@ export function CompilationDialog({ open, onClose }: { open: boolean; onClose: (
           the AI picks the moments, cuts each one tight and puts them in order.
         </p>
         <div>
-          <TextArea value={theme} onChange={(e) => setTheme(e.target.value.slice(0, MAX))} rows={2} autoFocus
+          <TextArea value={theme} onChange={(e) => setTheme(e.target.value.slice(0, MAX))} rows={2} data-autofocus
             placeholder="e.g. funniest Speed moments" aria-label="What is the compilation about?"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} />
           <div className="mt-2 flex flex-wrap gap-1.5">
