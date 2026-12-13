@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
+from .models import VideoMeta, load_json
 from common.progress import Hooks
-from .stages import captions, download, reframe, render, select, sources, transcribe
+from .stages import captions, compile, download, reframe, render, select, sources, transcribe
 from common.lock import job_lock
 
 
@@ -28,7 +29,20 @@ STAGES = [
     StageDef("captions", "Pacing & captions", True, 0.03),
     StageDef("render", "Render previews", True, 0.21),
 ]
+# a compilation (stages/compile.py): picks moments from the archive and joins them, then the same last stages
+COMPILATION_STAGES = [
+    StageDef("select", "Pick moments", True, 0.12),
+    StageDef("assemble", "Join moments", True, 0.18),
+    StageDef("sources", "Clip video", True, 0.08),
+    StageDef("reframe", "Reframe to 9:16", True, 0.25),
+    StageDef("captions", "Pacing & captions", True, 0.04),
+    StageDef("render", "Render preview", True, 0.33),
+]
 WEIGHTS = {s.key: s.weight for s in STAGES}
+
+
+def stages_for(kind: str) -> list[StageDef]:
+    return COMPILATION_STAGES if kind == "compilation" else STAGES
 
 
 def run(source: str, cfg: Config, hooks: Hooks, job: download.JobRef | None = None) -> Path:
@@ -61,4 +75,25 @@ def run(source: str, cfg: Config, hooks: Hooks, job: download.JobRef | None = No
         hooks.stage_start("render")
         summary = render.run(job_dir, meta, cfg, report=hooks.reporter("render"))
         hooks.stage_done("render", summary)
+    return job_dir
+
+
+def run_compilation(job_dir: Path, cfg: Config, hooks: Hooks) -> Path:
+    with job_lock(job_dir):
+        hooks.stage_start("select")
+        summary = compile.run_select(job_dir, cfg, report=hooks.reporter("select"))
+        hooks.stage_done("select", summary)
+
+        hooks.stage_start("assemble")
+        summary = compile.run_assemble(job_dir, cfg, report=hooks.reporter("assemble"))
+        hooks.stage_done("assemble", summary)
+
+        meta = load_json(VideoMeta, job_dir / download.META)
+        for key, fn in (("sources", lambda r: sources.run(job_dir, meta, cfg, report=r)),
+                        ("reframe", lambda r: reframe.run(job_dir, meta, cfg, report=r)),
+                        ("captions", lambda r: captions.run(job_dir, cfg, report=r)),
+                        ("render", lambda r: render.run(job_dir, meta, cfg, report=r))):
+            hooks.stage_start(key)
+            summary = fn(hooks.reporter(key))
+            hooks.stage_done(key, summary)
     return job_dir

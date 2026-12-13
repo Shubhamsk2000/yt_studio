@@ -35,6 +35,7 @@ class FxPlan:
     hits: list[float] = field(default_factory=list)
     pops: list[float] = field(default_factory=list)
     actions: list[tuple[float, str]] = field(default_factory=list)  # (t, text)
+    chapters: list[tuple[float, str]] = field(default_factory=list)  # compilations: (t, label) where a moment starts
     replay: tuple[float, float] | None = None                # clip-relative source seconds
     replay_speed: float = 0.5
     flash_s: float = 0.08
@@ -62,13 +63,17 @@ class FxPlan:
 
     def to_dict(self) -> dict:
         from dataclasses import asdict
-        return asdict(self)
+        d = asdict(self)
+        if not d["chapters"]:  # only compilations have them: other clips' edits files stay as they were
+            del d["chapters"]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "FxPlan":
         d = dict(d)
         d["zoom_keys"] = [tuple(x) for x in d.get("zoom_keys") or []]
         d["actions"] = [tuple(x) for x in d.get("actions") or []]
+        d["chapters"] = [tuple(x) for x in d.get("chapters") or []]
         d["replay"] = tuple(d["replay"]) if d.get("replay") else None
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
@@ -119,6 +124,9 @@ def plan(c: Clip, keep: list[tuple[float, float]] | None, lead: float, st: Style
                 keys.append(round(t, 3))
         fx.zoom_keys = [(k, 1.0 if i % 2 == 0 else st.zoom_amount) for i, k in enumerate(keys)]
 
+    if c.chapters:  # a compilation: each moment's label shows until the next one starts
+        fx.chapters = [(round(out(ch.t), 3), ch.text) for ch in c.chapters if c.start <= ch.t <= c.end]
+        beat_cuts = sorted(set(beat_cuts) | {t for t, _ in fx.chapters})
     if st.flash:
         fx.flashes = [t for t in beat_cuts if 0.3 < t < total - 0.3]
     if c.key_t is not None and c.start <= c.key_t <= c.end:

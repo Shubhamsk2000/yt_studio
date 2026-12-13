@@ -1,4 +1,5 @@
-import { CircleAlert, Film } from "lucide-react";
+import { CircleAlert, Film, Layers } from "lucide-react";
+import { cx } from "../lib";
 import { isActive, jobHref, overallProgress, thumbnailUrl, type Job } from "../api";
 import { fmtDuration, fmtTime, Link, timeAgo } from "../lib";
 import { StatusBadge } from "./ui";
@@ -13,10 +14,13 @@ export function JobCard({ job, channelName }: { job: Job; channelName?: string }
     <Link to={jobHref(job.id)} className="group block rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-accent">
       <div className="relative aspect-video overflow-hidden rounded-2xl border border-line bg-surface-2">
         {thumb ? (
-          <img src={thumb} alt="" loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-[1.03]"
+          <img src={thumb} alt="" loading="lazy"
+            className={cx("size-full transition duration-500 group-hover:scale-[1.03]", job.kind === "compilation" ? "bg-black object-contain" : "object-cover")}
             onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
         ) : (
-          <div className="grid size-full place-items-center text-faint"><Film className="size-8" /></div>
+          <div className="grid size-full place-items-center text-faint">
+            {job.kind === "compilation" ? <Layers className="size-8" /> : <Film className="size-8" />}
+          </div>
         )}
         {job.duration != null && (
           <span className="absolute right-2 bottom-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white backdrop-blur">
@@ -38,6 +42,11 @@ export function JobCard({ job, channelName }: { job: Job; channelName?: string }
         <h3 className="line-clamp-2 text-[15px] leading-snug font-medium tracking-tight group-hover:text-accent">{job.title}</h3>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
           <StatusBadge job={job} />
+          {job.kind === "compilation" && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-px text-[11px] font-medium text-accent">
+              <Layers className="size-3" /> Compilation
+            </span>
+          )}
           {job.channel && (
             <span className="inline-flex items-center gap-1 rounded-full bg-surface-2 py-px pr-2 pl-px text-[11px] font-medium text-muted">
               <ChannelAvatar id={job.channel} name={channelName ?? job.channel} size="sm" className="size-4 text-[7px] ring-0" />

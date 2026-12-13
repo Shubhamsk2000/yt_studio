@@ -29,7 +29,7 @@ from .config import (LAYOUT_FILE, LAYOUT_KEYS, VIDEO_TYPES, Config, load_config,
                      with_job_layout)
 from .models import Focus, Selection, Transcript, VideoMeta, load_json, save_json
 from common.progress import Hooks, Reporter
-from .stages import captions, download, reframe, render, select, sources, transcribe
+from .stages import captions, compile, download, reframe, render, select, sources, transcribe
 from common.runner import SerialRunner
 from common.lock import job_lock, lock_owner
 
@@ -82,6 +82,7 @@ class JobState(BaseModel):
     fps: float | None = None
     export: ExportState | None = None
     stopping: bool = False         # Stop was pressed; takes effect at the stage's next progress update
+    kind: Literal["video", "compilation"] = "video"  # compilation: built from the archive's moments (compile.py)
 
 
 class JobCancelled(Exception):
@@ -92,7 +93,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-_LABELS = {s.key: s.label for s in pipeline.STAGES}
+_LABELS = {s.key: s.label for s in [*pipeline.COMPILATION_STAGES, *pipeline.STAGES]}
 
 
 def _dur(secs: float) -> str:
@@ -100,9 +101,9 @@ def _dur(secs: float) -> str:
     return f"{secs // 60}m {secs % 60:02d}s" if secs >= 60 else f"{secs}s"
 
 
-def _fresh_stages() -> list[StageState]:
+def _fresh_stages(kind: str = "video") -> list[StageState]:
     return [StageState(key=s.key, label=s.label, status="pending" if s.implemented else "planned", weight=s.weight)
-            for s in pipeline.STAGES]
+            for s in pipeline.stages_for(kind)]
 
 
 class JobStore:
@@ -138,7 +139,7 @@ class JobStore:
             try:
                 if (d / JOB_FILE).exists():
                     job = load_json(JobState, d / JOB_FILE)
-                    job.stages = _merge_stage_defs(job.stages)
+                    job.stages = _merge_stage_defs(job.stages, job.kind)
                     job.stopping = False
                     if job.status in ("queued", "running"):  # server died mid-job
                         job.status = "interrupted"
@@ -199,11 +200,11 @@ class JobStore:
         save_json(job, d / JOB_FILE)
 
 
-def _merge_stage_defs(saved: list[StageState]) -> list[StageState]:
+def _merge_stage_defs(saved: list[StageState], kind: str = "video") -> list[StageState]:
     """Keep saved progress but follow the current stage list (new stages appear automatically)."""
     by_key = {s.key: s for s in saved}
     out = []
-    for sd in pipeline.STAGES:
+    for sd in pipeline.stages_for(kind):
         s = by_key.get(sd.key) or StageState(key=sd.key, label=sd.label, status="pending")
         s.label, s.weight, s.eta_s = sd.label, sd.weight, None
         if not sd.implemented:
@@ -216,6 +217,8 @@ def _merge_stage_defs(saved: list[StageState]) -> list[StageState]:
 
 def _reconcile(job: JobState, d: Path, cfg: Config) -> None:
     """Mark pending stages done when their output is already on disk (e.g. produced by the CLI)."""
+    if job.kind == "compilation":  # only ever made by the server, which keeps its own stage states
+        return
     by = {s.key: s for s in job.stages}
     if by["select"].status != "done" or not (d / select.OUT).exists():
         return
@@ -285,6 +288,12 @@ class StoreHooks(Hooks):
         self._timers: dict[str, threading.Timer] = {}
         self._hold_lock = threading.Lock()
 
+    def _label(self, stage: str) -> str:
+        """The stage's name in this job (a compilation calls "select" "Pick moments")."""
+        job = self.store.get(self.job_id)
+        st = next((x for x in job.stages if x.key == stage), None) if job else None
+        return st.label if st else _LABELS.get(stage, stage)
+
     def _release(self, stage: str) -> None:
         with self._hold_lock:
             held = self._held.pop(stage, None)
@@ -292,7 +301,7 @@ class StoreHooks(Hooks):
                 t.cancel()
         if held is None:
             return
-        self.log(f"{_LABELS.get(stage, stage)} started", "info", stage)
+        self.log(f"{self._label(stage)} started", "info", stage)
         for m in held:
             joblog.progress(self.dir, stage, m)
 
@@ -322,7 +331,7 @@ class StoreHooks(Hooks):
             held = self._held.pop(stage, None)
             if (t := self._timers.pop(stage, None)) is not None:
                 t.cancel()
-        label = _LABELS.get(stage, stage)
+        label = self._label(stage)
         if held is not None:  # done at once: one line; only problems said on the way are kept
             for m in held:
                 if joblog.level_of(m) != "info":
@@ -331,7 +340,7 @@ class StoreHooks(Hooks):
             return
         took = f" in {_dur(time.monotonic() - self._t0[stage])}" if stage in self._t0 else ""
         self.log(f"{label} done{took}" + (f" · {message}" if message else ""), "ok", stage)
-        if stage == "download":
+        if stage in ("download", "assemble"):
             meta = load_json(VideoMeta, self.store.cfg.workspace() / self.job_id / download.META)
             self.store.update(self.job_id, width=meta.width, height=meta.height, fps=meta.fps,
                               duration=meta.duration, title=meta.title)
@@ -536,9 +545,12 @@ class Worker:
             return
         hooks = StoreHooks(self.store, job_id, cancelled=lambda: job_id in self._cancel)
         try:
-            ref = download.JobRef(job.id, self.cfg.workspace() / job.id, job.source,
-                                  job.title, job.duration, job.is_youtube)
-            pipeline.run(job.source, self.cfg, hooks, job=ref)
+            if job.kind == "compilation":
+                pipeline.run_compilation(self.cfg.workspace() / job.id, self.cfg, hooks)
+            else:
+                ref = download.JobRef(job.id, self.cfg.workspace() / job.id, job.source,
+                                      job.title, job.duration, job.is_youtube)
+                pipeline.run(job.source, self.cfg, hooks, job=ref)
             self.store.update(job_id, status="done", stopping=False)
             self._log(job_id, f"All done in {_dur(time.monotonic() - t_start)}", "ok")
             if job_id in self._again:  # an edit landed after the render had passed that clip
@@ -605,6 +617,7 @@ def _friendly(e: BaseException) -> str:
         "JobBusyError": "This video is busy",
         "SourceError": "Couldn't get the clip's video",
         "ExportError": "Export failed",
+        "CompileError": "Couldn't build the compilation",
         "MemoryError": "Ran out of memory",
         "OSError": "File system error",
     }
@@ -657,6 +670,19 @@ def _options_file(o: JobOptions, cfg: Config) -> dict:
     if o.max_clips:
         data["max_clips"] = min(max(int(o.max_clips), 1), 40)
     return data
+
+
+class CreateCompilation(BaseModel):
+    theme: str                                        # "funniest Speed moments"
+    channel: str | None = None
+    format: compile.Format = "auto"
+    moments: int | None = None                        # None = the AI decides (4-6)
+
+
+class CompilationEdit(BaseModel):
+    theme: str | None = None                          # None = keep it; the same theme again = a fresh pick
+    format: compile.Format | None = None
+    moments: int | None = None
 
 
 class FocusBody(BaseModel):
@@ -1193,6 +1219,23 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
             raise HTTPException(500, f"Couldn't make the thumbnail: {_friendly(e)}") from None
         return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=604800"})
 
+    @router.get("/jobs/{job_id}/cover")
+    async def get_cover(job_id: str):
+        """A still of the project's first rendered preview: the card picture of a project without a YouTube one
+        (a compilation)."""
+        _job_or_404(store, job_id)
+        d = cfg.workspace() / job_id
+        live = load_config(cfg_path)
+        clips = load_json(Selection, d / select.OUT).clips if (d / select.OUT).exists() else []
+        f = next((p for c in clips if (p := d / render.CLIPS_DIR / render.clip_file(d, c, live)).exists()), None)
+        if f is None:
+            raise HTTPException(404, "Nothing rendered yet")
+        try:
+            thumb = await run_in_threadpool(_thumb, d, f)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(500, f"Couldn't make the picture: {_friendly(e)}") from None
+        return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
     @router.put("/jobs/{job_id}/clips/{clip_id}/review")
     def set_review(job_id: str, clip_id: str, body: ReviewBody):
         _job_or_404(store, job_id)
@@ -1285,12 +1328,95 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
                          started_at=None, finished_at=None)
         worker.submit(job_id)
 
+    def clean_theme(text: str) -> str:
+        theme = re.sub(r"\s+", " ", text).strip()[:300]
+        if len(theme) < 3:
+            raise HTTPException(422, "Say what the compilation is about, e.g. “funniest Speed moments”")
+        return theme
+
+    def clean_count(n: int | None) -> int | None:
+        return None if n is None else min(max(int(n), 2), 10)
+
+    @router.post("/compilations", response_model=JobView)
+    def create_compilation(body: CreateCompilation):
+        """A new compilation project: one Short made of the best moments for a theme, from every processed video."""
+        theme = clean_theme(body.theme)
+        ch = get_channel(body.channel or "")
+        job_id = compile.new_id(theme, _now())
+        d = cfg.workspace() / job_id
+        d.mkdir(parents=True, exist_ok=True)
+        compile.save(d, compile.Compilation(request=compile.CompRequest(
+            theme=theme, format=body.format, moments=clean_count(body.moments))))
+        opts: dict[str, Any] = {"screen_layout": "track"}  # moments from many videos: follow faces, no facecam box
+        if ch is not None:
+            opts["channel"] = ch.id
+        (d / LAYOUT_FILE).write_text(json.dumps(opts, indent=1))
+        now = _now()
+        store.put(JobState(id=job_id, source=f"Compilation: {theme}", title=theme, kind="compilation",
+                           created_at=now, updated_at=now, stages=_fresh_stages("compilation")))
+        ulog(job_id, f"Compilation created: “{theme}”" + (f" · for {ch.name}" if ch else "")
+             + (f" · {body.format}" if body.format != "auto" else ""))
+        worker.submit(job_id)
+        return view(store.get(job_id))
+
+    def compilation_or_404(job_id: str) -> tuple[JobState, Path]:
+        job = _job_or_404(store, job_id)
+        d = cfg.workspace() / job_id
+        if job.kind != "compilation" or not compile.is_compilation(d):
+            raise HTTPException(404, "Not a compilation")
+        return job, d
+
+    @router.get("/jobs/{job_id}/compilation")
+    def get_compilation(job_id: str):
+        """The theme and the moments it was built from (with the project each one comes from)."""
+        _, d = compilation_or_404(job_id)
+        comp = compile.load(d)
+        plan = comp.plan.model_dump() if comp.plan else None
+        if plan:
+            for m in plan["moments"]:
+                m["exists"] = (cfg.workspace() / m["job"]).is_dir()
+                m["duration"] = round(sum(b - a for a, b in m["pieces"]), 2)
+        return {"request": comp.request.model_dump(), "plan": plan}
+
+    def pick_again(job_id: str, d: Path) -> None:
+        """Pick the moments again (a new take, or a changed theme) and rebuild everything after it."""
+        compile.forget_outputs(d)
+        for st in pipeline.COMPILATION_STAGES:
+            store.update(job_id, stage=st.key, status="pending", progress=None, eta_s=None, message=None,
+                         started_at=None, finished_at=None)
+        worker.submit(job_id)
+
+    @router.put("/jobs/{job_id}/compilation", response_model=JobView)
+    def edit_compilation(job_id: str, body: CompilationEdit):
+        """Change the theme / format / count, or (nothing changed) just pick again: builds the compilation again."""
+        job, d = compilation_or_404(job_id)
+        if job.status in ("queued", "running") or worker.current == job_id:
+            raise HTTPException(409, "This compilation is being built: wait for it, or stop it first")
+        comp = compile.load(d)
+        r = comp.request
+        new = r.model_copy(update={
+            "theme": clean_theme(body.theme) if body.theme is not None else r.theme,
+            "format": body.format or r.format,
+            "moments": clean_count(body.moments) if "moments" in body.model_fields_set else r.moments})
+        same = (new.theme, new.format, new.moments) == (r.theme, r.format, r.moments)
+        new.take = r.take + 1 if same else 0
+        comp.request = new
+        save_json(comp, compile.path(d))
+        if not same:
+            store.update(job_id, title=new.theme, source=f"Compilation: {new.theme}")
+        ulog(job_id, f"Pick again (take {new.take + 1})" if same else f"Compilation changed: “{new.theme}” · "
+             f"{new.format} · {new.moments or 'auto'} moments", stage="select")
+        pick_again(job_id, d)
+        return view(store.get(job_id))
+
     @router.post("/jobs/{job_id}/reselect", response_model=JobView)
     def reselect_job(job_id: str):
         """Ask Gemini again (e.g. after prompt changes): redo moments -> reframe -> captions -> previews."""
         job = _job_or_404(store, job_id)
         if job.status in ("queued", "running") or worker.current == job_id:
             raise HTTPException(409, "Job is already in progress")
+        if job.kind == "compilation":
+            return edit_compilation(job_id, CompilationEdit())
         if not (cfg.workspace() / job_id / transcribe.OUT).exists():
             raise HTTPException(409, "Not transcribed yet")
         ulog(job_id, "Re-pick moments requested: the AI picks again (the transcript is reused)", stage="select")
@@ -1302,6 +1428,8 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         """Change (or clear, with empty text) what the AI looks for. With repick, the moments are picked again
         right away when the job is idle and transcribed; otherwise the note applies to the next pick."""
         job = _job_or_404(store, job_id)
+        if job.kind == "compilation":
+            raise HTTPException(409, "A compilation has a theme instead: change it in the Compilation panel")
         d = cfg.workspace() / job_id
         busy = job.status in ("queued", "running") or worker.current == job_id
         if busy and (d / select.OUT).exists():
