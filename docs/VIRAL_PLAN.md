@@ -147,3 +147,7 @@ each cut), the viral style (action notes, zoom cuts, punch-ins, flashes, sound e
 watermark) and a channel picker / filter in Studio. Measured on the first pilot renders (5 MrBeast stories):
 1.7–2.1 s per shot and about −11 LUFS, the same as deagzzzshorts and infis_editz (yours were 7.8 s).
 Next: post the pilot, read the numbers after 48 hours, then moment archive + compilations and the analytics loop.
+
+Update (13 December 2026): compilation mode is built (step 4, first part). The archive is every project's picks,
+so no extra indexing pass is needed; you type a theme and get one countdown or montage Short. Still to do from
+step 4: tags per moment (person, emotion, event) for themes the picks don't cover.

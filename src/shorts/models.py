@@ -107,6 +107,8 @@ class Clip(BaseModel):
     replay: list[float] = []     # [a, b] source seconds replayed in slow motion at the end ([] = none)
     emotion: str = ""            # funny, hype, wholesome, sad, shock...
     watched: bool = False        # a video model checked the cut and placed the action notes
+    chapters: list[Action] = []  # compilations: where each moment starts (source seconds) and its label ("#3", or
+                                 # "" for none); a flash and a whoosh mark every change
 
     @property
     def duration(self) -> float:

@@ -25,6 +25,9 @@ from .reframe import pip_bottom, split_panel_frac, visible_text_boxes
 from .select import OUT as SELECTION
 
 CAPTIONS_DIR = "captions"
+# a countdown's "#3": top-left corner, under the Shorts top bar (the hook is centred, captions sit lower or on the
+# facecam seam, so nothing else is drawn there)
+RANK_SIZE, RANK_COLOR, RANK_X, RANK_Y = 130, "#FFE500", 44, 0.1
 W, H = 1080, 1920
 
 
@@ -112,7 +115,8 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
     if cv.framed:
         hook = ""  # the tweet text is the hook
     p = ass_path(job_dir, c)
-    if not lines and not hook and not fx.actions and not cfg.style.watermark and not fx.replay:
+    if not lines and not hook and not fx.actions and not cfg.style.watermark and not fx.replay \
+            and not any(text for _, text in fx.chapters):
         p.unlink(missing_ok=True)
         return keep, flash, 0
     plan, seam, line_y = _placer(job_dir, cfg, meta, c, keep, lead)
@@ -395,6 +399,10 @@ def to_ass(lines: list[CapLine], cc: CaptionCfg, hook: str = "", hc: HookCfg | N
     hc = hc or HookCfg()
     st = st or StyleCfg()
     margin_v = round(H * (1 - cc.position))
+    rank_style = ""  # only compilations have it: every other clip's captions file stays as it was
+    if fx is not None and any(text for _, text in fx.chapters):
+        rank_style = (f"Style: Rank,{cc.font},{RANK_SIZE},{_ass_color(RANK_COLOR)},{_ass_color(RANK_COLOR)},"
+                      "&H00000000,&H60000000,0,0,0,0,100,100,2,0,1,10,5,8,0,0,0,1\n")
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -409,7 +417,7 @@ Style: Cap,{cc.font},{cc.size},{_ass_color(cc.text_color)},{_ass_color(cc.text_c
 Style: Hook,{hc.font},{hc.size},{_ass_color(hc.text_color)},{_ass_color(hc.text_color)},{_ass_color(hc.box_color)},&H80000000,0,0,0,0,100,100,0,0,3,16,0,5,60,60,0,1
 Style: Act,{cc.font},{st.action_size},{_ass_color(st.action_color)},{_ass_color(st.action_color)},&H00000000,&H50000000,0,0,0,0,100,100,1,0,1,8,4,2,60,60,0,1
 Style: Mark,{cc.font},34,&H70FFFFFF,&H70FFFFFF,&H90000000,&H00000000,0,0,0,0,100,100,1,0,1,2,0,5,0,0,0,1
-
+{rank_style}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -446,11 +454,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 else:
                     parts.append(w.text)
             events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{pos}{' '.join(parts)}")
-    events += style_events(fx, st, lead)
+    events += style_events(fx, st, lead, ranks_after=lead + hc.duration_s if hook else 0.0)
     return head + "\n".join(events) + "\n"
 
 
-def style_events(fx: "fxmod.FxPlan | None", st: StyleCfg, lead: float = 0.0) -> list[str]:
+def style_events(fx: "fxmod.FxPlan | None", st: StyleCfg, lead: float = 0.0, ranks_after: float = 0.0) -> list[str]:
     """Action notes ("*TIPS $1,000*", popping in with a glow), the replay label and the watermark."""
     if fx is None:
         return []
@@ -462,6 +470,16 @@ def style_events(fx: "fxmod.FxPlan | None", st: StyleCfg, lead: float = 0.0) -> 
         out.append(f"Dialogue: 2,{_ts(t)},{_ts(min(t + st.action_s, fx.total))},Act,,0,0,0,,"
                    f"{{\\an2\\pos({W // 2},{y})\\3c{glow}\\blur2\\fscx60\\fscy60\\t(0,120,\\fscx112\\fscy112)"
                    f"\\t(120,200,\\fscx100\\fscy100)\\fad(40,160)}}{body}")
+    for i, (t, text) in enumerate(fx.chapters):  # a countdown's "#3", until the next moment starts
+        if not text:
+            continue
+        end = fx.chapters[i + 1][0] if i + 1 < len(fx.chapters) else fx.total
+        t = max(t, ranks_after)  # not under the hook banner (a wide one reaches the corner)
+        if end - t < 0.3:
+            continue
+        out.append(f"Dialogue: 3,{_ts(t)},{_ts(end)},Rank,,0,0,0,,"
+                   f"{{\\an7\\pos({RANK_X},{round(RANK_Y * H)})\\fscx40\\fscy40\\t(0,140,\\fscx115\\fscy115)"
+                   f"\\t(140,240,\\fscx100\\fscy100)\\fad(60,120)}}{display_text(text, True)}")
     if fx.replay:
         out.append(f"Dialogue: 2,{_ts(fx.total)},{_ts(fx.length)},Act,,0,0,0,,"
                    f"{{\\an8\\pos({W // 2},{round(0.2 * H)})\\3c{glow}\\blur2\\fad(60,120)}}{fxmod.REPLAY_LABEL}")

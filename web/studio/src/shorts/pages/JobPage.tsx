@@ -5,6 +5,7 @@ import { useConfirm, useToast, ErrorBoundary } from "@kit/feedback";
 import { api, clockSkew, currentStage, isActive, isExporting, overallProgress, type Job } from "../api";
 import { ClipsPanel } from "../components/ClipsPanel";
 import { FocusPanel } from "../components/FocusPanel";
+import { CompilationPanel } from "../components/CompilationPanel";
 import { LayoutPanel } from "../components/LayoutPanel";
 import { PipelineSteps } from "@kit/Pipeline";
 import { Console } from "../components/Console";
@@ -146,7 +147,9 @@ export function JobPage({ id }: { id: string }) {
         <aside className="lg:sticky lg:top-20 lg:order-2 lg:self-start">
           <div className="space-y-5">
             <PipelinePanel job={job} skew={skew} />
-            <ErrorBoundary label="Focus"><FocusPanel job={job} onJob={setData} /></ErrorBoundary>
+            {job.kind === "compilation"
+              ? <ErrorBoundary label="Compilation"><CompilationPanel job={job} onJob={setData} /></ErrorBoundary>
+              : <ErrorBoundary label="Focus"><FocusPanel job={job} onJob={setData} /></ErrorBoundary>}
             <ErrorBoundary label="Layout"><LayoutPanel job={job} onJob={setData} /></ErrorBoundary>
           </div>
         </aside>

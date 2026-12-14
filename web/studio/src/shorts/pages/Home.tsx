@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { CircleAlert, Search, X } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { CircleAlert, Layers, Search, X } from "lucide-react";
 import { cx, fmtDuration, Link, plural, useStored, usePoll } from "@kit/lib";
 import { Button, Select, Stat } from "@kit/ui";
 import type { Status } from "../../app/api";
@@ -7,6 +7,7 @@ import { api, isActive, type Channel, type Job } from "../api";
 import { JobCard } from "../components/JobCard";
 import { ModelPicker } from "../components/ModelPicker";
 import { UrlForm } from "../components/UrlForm";
+import { CompilationDialog } from "../components/CompilationDialog";
 import { ChannelAvatar } from "../components/channel";
 
 type Filter = "all" | "active" | "review" | "done" | "problem";
@@ -35,6 +36,8 @@ export function Home({ status }: { status?: Status }) {
   const [sort, setSort] = useStored<Sort>("projects.sort", "new");
   const [channel, setChannel] = useStored<string>("projects.channel", "all");
   const channels = usePoll(api.channels, () => 60000, "channels");
+  const [compOpen, setCompOpen] = useState(false);
+  const closeComp = useCallback(() => setCompOpen(false), []);  // stable: see CompilationDialog
 
   const missing = system.data && !system.data.ready ? system.data.checks.filter((c) => c.required && !c.ok) : [];
   const lowDisk = status && status.disk_free_gb < 3;
@@ -81,6 +84,17 @@ export function Home({ status }: { status?: Status }) {
           </p>
           <div className="fade-in mt-8 w-full">
             <UrlForm blocked={blocked} />
+            {(list?.some((j) => j.kind !== "compilation" && j.stats.clips > 0)) && (
+              <p className="mt-3 text-sm text-muted">
+                or{" "}
+                <button onClick={() => setCompOpen(true)} disabled={!!blocked}
+                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline disabled:opacity-50">
+                  <Layers className="size-3.5" /> make a compilation
+                </button>{" "}
+                from the moments you already have
+              </p>
+            )}
+            <CompilationDialog open={compOpen} onClose={closeComp} />
             <ForChannel channels={channels.data} />
             <ModelPicker className="mt-3" center />
           </div>

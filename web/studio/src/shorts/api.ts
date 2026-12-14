@@ -136,7 +136,35 @@ export interface Job {
   focus: Focus | null;        // applies to the next pick
   picked_focus: Focus | null; // the current picks were made with this
   channel: string | null; // the channel these shorts are for (null = made before channels)
+  kind: "video" | "compilation"; // compilation: one Short built from the archive's moments
 }
+
+export type CompFormat = "auto" | "countdown" | "montage";
+
+export interface CompRequest { theme: string; format: CompFormat; moments: number | null; take: number }
+
+export interface CompMoment {
+  job: string;            // the project it comes from
+  clip: string;
+  video: string;          // that project's video title
+  pieces: number[][];     // source seconds in that video
+  label: string;          // "#3" in a countdown
+  why: string;
+  text: string;
+  duration: number;
+  exists: boolean;        // that project is still there
+}
+
+export interface CompPlan {
+  title: string;
+  hook_text: string;
+  format: "countdown" | "montage";
+  moments: CompMoment[];
+  candidates: number;
+  videos: number;
+}
+
+export interface CompilationData { request: CompRequest; plan: CompPlan | null }
 
 export interface Check {
   name: string;
@@ -415,6 +443,11 @@ export const api = {
     request<{ clip: Clip; dropped_keys: number; rerender: boolean }>(
       `${J(id)}/clips/${encodeURIComponent(clipId)}/trim`, json("PUT", { start, end })),
   reselect: (id: string) => request<Job>(`${J(id)}/reselect`, json("POST")),
+  createCompilation: (body: { theme: string; channel?: string; format: CompFormat; moments: number | null }) =>
+    request<Job>(`${S}/compilations`, json("POST", body)),
+  compilation: (id: string) => request<CompilationData>(`${J(id)}/compilation`),
+  editCompilation: (id: string, body: { theme?: string; format?: CompFormat; moments?: number | null }) =>
+    request<Job>(`${J(id)}/compilation`, json("PUT", body)),
   review: (id: string, clipId: string, review: Review) =>
     request<{ id: string; review: Review }>(`${J(id)}/clips/${encodeURIComponent(clipId)}/review`, json("PUT", { review })),
   reviews: (id: string, clipIds: string[], review: Review) =>
@@ -445,7 +478,9 @@ export function clockSkew(job: Job | undefined, receivedAt: number | undefined):
   return isFinite(t) ? t - receivedAt : 0;
 }
 
-export const thumbnailUrl = (job: Job) => (job.is_youtube ? `https://i.ytimg.com/vi/${job.id}/hqdefault.jpg` : null);
+export const thumbnailUrl = (job: Job) =>
+  job.is_youtube ? `https://i.ytimg.com/vi/${job.id}/hqdefault.jpg`
+    : job.kind === "compilation" && job.stats.clips > 0 && job.status === "done" ? `${J(job.id)}/cover?v=${job.updated_at}` : null;
 
 export const jobHref = (id: string) => `/jobs/${encodeURIComponent(id)}`;
 export const editorHref = (id: string, clipId: string) => `/jobs/${encodeURIComponent(id)}/clips/${encodeURIComponent(clipId)}`;
