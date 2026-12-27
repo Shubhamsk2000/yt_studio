@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { Modal, useToast } from "@kit/feedback";
 import { Button, Input, TextArea, Toggle } from "@kit/ui";
-import { api, type Clip, type ClipEdit } from "../api";
+import { api, sourceStart, type Clip, type ClipEdit } from "../api";
 import { copyText, cx, errorText, fmtTime } from "../lib";
 
 const LIMITS = { title: 100, hook_text: 120, description: 4500 };
@@ -84,7 +84,7 @@ export function ClipEditor({ jobId, clip, busy, onClose, onSaved }: {
       open
       wide
       onClose={() => !saving && onClose()}
-      title={<span>Edit clip <span className="font-mono text-xs font-normal text-muted">#{clip.rank} · {fmtTime(clip.start)} · {Math.round(clip.duration)}s</span></span>}
+      title={<span>Edit clip <span className="font-mono text-xs font-normal text-muted">#{clip.rank} · {fmtTime(sourceStart(clip))} · {Math.round(clip.duration)}s</span></span>}
       footer={
         <>
           <span className={cx("mr-auto text-xs", invalid || err ? "text-err" : "text-muted")}>

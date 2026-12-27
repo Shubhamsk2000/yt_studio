@@ -87,6 +87,8 @@ class SelectCfg(_Strict):
     story_watch: bool = True     # let a video model (Gemini) watch each story to add on-screen action captions
     story_watch_height: int = 240  # proxy sent to the video model: height, frames per second
     story_watch_fps: float = 1.0
+    mix_max: int = 2             # story channels: also up to this many "mix" shorts per video, each made of 4-6
+                                 # different moments from all over it (mix.py). 0 = none
 
 
 class ReframeCfg(_Strict):
@@ -158,6 +160,7 @@ class CaptionCfg(_Strict):
     highlight_color: str = "#FFE600"
     emphasis_color: str = "#4ADE80"
     emphasize_numbers: bool = True  # money and numbers ("$10,000", "100") always in the emphasis colour
+    hide_source: bool = True     # the video has its own captions along the bottom: crop that strip away
     avoid_text: bool = True      # move a caption line above/below burned-in text it would cover
     text_margin: int = 24        # px of air between our caption and the source's text (1080x1920 canvas)
     safe_top: float = 0.30       # captions never move above this (hook banner, Shorts search bar)...
@@ -269,10 +272,10 @@ class StyleCfg(_Strict):
     action_y: float = 0.5            # bottom edge, fraction of the height (above the speech captions)
     action_s: float = 1.3            # how long one shows
     zoom_cuts: bool = False          # alternate the zoom at every cut and every few seconds of a long shot
-    zoom_amount: float = 1.12
-    zoom_every_s: float = 2.6        # a shot longer than this gets a zoom change at a word gap
+    zoom_amount: float = 1.2
+    zoom_every_s: float = 2.0        # a shot longer than this gets a zoom change at a word gap
     punch_in: bool = False           # quick push-in on reactions and action moments
-    punch_amount: float = 1.22
+    punch_amount: float = 1.32
     flash: bool = False              # white flash on a change of beat (hook -> build-up -> payoff)
     flash_s: float = 0.08
     replay: bool = False             # slow-motion "instant replay" of the key moment at the end

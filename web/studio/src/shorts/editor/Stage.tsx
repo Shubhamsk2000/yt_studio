@@ -1,7 +1,7 @@
 import { useRef, type PointerEvent as RPointerEvent, type RefObject } from "react";
 import type { CamBox, EditorData } from "../api";
 import { cx } from "../lib";
-import { FILL, aspectLabel, camAspect, camBoxOf, camBoxSrc, clamp, clampA, clampX, snapA, winWidth, type Win } from "./frame";
+import { FILL, aspectLabel, camAspect, camBoxOf, camBoxSrc, clamp, clampA, clampX, keepH, snapA, winWidth, type Win } from "./frame";
 
 export type DragMode = "move" | "l" | "r";
 
@@ -150,7 +150,7 @@ export function Stage({ d, video, win, faces, cams, keepCam, camCustom, onBegin,
       // an edge: the opposite edge stays put (unless the window follows the faces: then it grows evenly)
       const grow = g.mode === "r" ? dx : -dx;
       const ncw = clamp(g.cw + (g.follow ? 2 * grow : grow), winWidth(FILL, d), 1);
-      a = clampA((ncw * d.src_w) / d.src_h, d);
+      a = clampA((ncw * d.src_w) / (d.src_h * keepH(d)), d);
       if (!e.shiftKey) a = snapA(a, d);
       const real = winWidth(a, d);
       x = g.follow ? g.x : g.mode === "r" ? g.left + real / 2 : g.left + g.cw - real / 2;
@@ -187,6 +187,11 @@ export function Stage({ d, video, win, faces, cams, keepCam, camCustom, onBegin,
         </>
       )}
 
+      {keepH(d) < 1 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center bg-black/70 text-[11px] font-medium text-white/80"
+          style={{ height: `${(1 - keepH(d)) * 100}%` }}>Cut off: the video's own captions</div>
+      )}
+
       {split && (
         <div className="pointer-events-none absolute inset-0">
           {cams.map((c, i) => (
@@ -217,10 +222,10 @@ export function Stage({ d, video, win, faces, cams, keepCam, camCustom, onBegin,
         onPointerUp={end}
         onPointerCancel={end}
         className={cx(
-          "absolute inset-y-0 cursor-grab active:cursor-grabbing",
+          "absolute top-0 cursor-grab active:cursor-grabbing",
           autoCam && !keepCam ? "border-2 border-dashed border-white/40" : win.manual ? "border-2 border-accent shadow-[0_0_0_1px_rgba(0,0,0,0.4)]" : "border-2 border-white/85",
         )}
-        style={{ left: `${left * 100}%`, width: `${cw * 100}%` }}
+        style={{ left: `${left * 100}%`, width: `${cw * 100}%`, height: `${keepH(d) * 100}%` }}
       >
         {!(autoCam && !keepCam) && (
           <span className={cx("pointer-events-none absolute top-1.5 left-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white",

@@ -538,9 +538,9 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
             </div>
           </Card>
 
-          <TrimPanel jobId={jobId} clipId={d.clip.id} onSaved={reload}
+          {d.clip.mode !== "mix" && <TrimPanel jobId={jobId} clipId={d.clip.id} onSaved={reload}
             blocked={dirty ? "Save or discard your framing changes first"
-              : Object.keys(textChanges).length ? "Save or discard your text changes first" : null} />
+              : Object.keys(textChanges).length ? "Save or discard your text changes first" : null} />}
 
           <details className="rounded-xl border border-line bg-surface px-4 py-3 text-sm">
             <summary className="flex cursor-pointer items-center gap-2 text-muted"><Keyboard className="size-4" /> Keyboard shortcuts</summary>

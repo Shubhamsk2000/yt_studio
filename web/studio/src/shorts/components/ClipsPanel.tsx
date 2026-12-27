@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useConfirm, useToast } from "@kit/feedback";
 import { Kbd, Select } from "@kit/ui";
-import { api, editorHref, isActive, isExporting, type Clip, type ClipsData, type ExportState, type Job, type Review } from "../api";
+import { api, sourceStart, editorHref, isActive, isExporting, type Clip, type ClipsData, type ExportState, type Job, type Review } from "../api";
 import { copyText, cx, errorText, fmtDuration, fmtTime, Link, navigate, plural, useStored, usePoll } from "../lib";
 import { ClipEditor } from "./ClipEditor";
 import { ModelPicker } from "./ModelPicker";
@@ -30,7 +30,7 @@ const SORTS: Record<Sort, { label: string; fn: (a: Clip, b: Clip) => number }> =
   heat: { label: "Most replayed", fn: (a, b) => (b.heat ?? -1) - (a.heat ?? -1) || a.rank - b.rank },
   short: { label: "Shortest", fn: (a, b) => a.duration - b.duration },
   long: { label: "Longest", fn: (a, b) => b.duration - a.duration },
-  time: { label: "Order in video", fn: (a, b) => a.start - b.start },
+  time: { label: "Order in video", fn: (a, b) => sourceStart(a) - sourceStart(b) },
 };
 
 export function ClipsPanel({ job, onSeek, onJob }: { job: Job; onSeek: (t: number) => void; onJob: (j: Job) => void }) {
@@ -409,8 +409,11 @@ function ClipCard({ clip: c, ex, outdated, onSeek, onReview, onExport, onEdit, e
             <Pencil className="size-3.5" />
           </button>
         </div>
-        {(c.hook_text || c.show_hook === false || c.loop || c.focus_match || (c.heat != null && c.heat >= 0.6)) && (
+        {(c.mode === "mix" || c.hook_text || c.show_hook === false || c.loop || c.focus_match || (c.heat != null && c.heat >= 0.6)) && (
           <div className="flex flex-wrap gap-1.5">
+            {c.mode === "mix" && (
+              <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent" title="Several moments from all over the video in one short">Mix</span>
+            )}
             {c.focus_match && (
               <span className="inline-flex items-center gap-0.5 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent" title="Matches your focus note">
                 <Sparkles className="size-3" /> Focus
@@ -437,9 +440,9 @@ function ClipCard({ clip: c, ex, outdated, onSeek, onReview, onExport, onEdit, e
 
         <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pt-1">
           <span className="flex items-center gap-0.5">
-            <button onClick={() => onSeek(c.start)} className="inline-flex items-center gap-1 rounded-md font-mono text-[11px] text-muted transition hover:text-fg"
-              title={`Play in the source video · ${fmtTime(c.start)}–${fmtTime(c.end)}`}>
-              <Clock className="size-3" /> {fmtTime(c.start)} · {Math.round(c.duration)}s
+            <button onClick={() => onSeek(sourceStart(c))} className="inline-flex items-center gap-1 rounded-md font-mono text-[11px] text-muted transition hover:text-fg"
+              title={c.mode === "mix" ? "Play its first moment in the source video" : `Play in the source video · ${fmtTime(c.start)}–${fmtTime(c.end)}`}>
+              <Clock className="size-3" /> {fmtTime(sourceStart(c))} · {Math.round(c.duration)}s
             </button>
             <button onClick={copy} className="rounded-md p-1 text-faint transition hover:text-fg" title="Copy title, description and hashtags for the upload form" aria-label="Copy upload text">
               <Copy className="size-3" />

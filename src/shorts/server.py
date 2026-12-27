@@ -931,7 +931,7 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         return {
             "styles": [
                 {"id": "viral", "label": "Viral", "blurb": "Fast and loud, like the big edit channels",
-                 "features": ["Zoom cuts every ~2.5 s", "Punch-in zooms", "Flashes and sound effects",
+                 "features": ["Zoom cuts every ~2 s", "Punch-in zooms", "Flashes and sound effects",
                               "Slow-mo instant replay", "On-screen action notes", "Punchier colours"]},
                 {"id": "clean", "label": "Clean", "blurb": "Calm and readable, lets people talk",
                  "features": ["Word-by-word captions", "Face tracking", "No added effects"]},
@@ -1654,6 +1654,8 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         d = cfg.workspace() / job_id
         _, clip = clip_or_404(d, clip_id)
         meta = meta_or_409(d)
+        if clip.segments:
+            raise HTTPException(409, "A mix is made of separate moments: it can't be trimmed")
         return {**editor.trim_view(d, meta, clip),
                 "proxy_url": f"/api/shorts/jobs/{job_id}/clips/{clip.id}/trim/proxy"}
 
@@ -1664,6 +1666,8 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         d = cfg.workspace() / job_id
         _, clip = clip_or_404(d, clip_id)
         meta = meta_or_409(d)
+        if clip.segments:
+            raise HTTPException(409, "A mix is made of separate moments: it can't be trimmed")
         try:
             p = await run_in_threadpool(editor.ensure_review_proxy, d, meta, clip, load_config(cfg_path))
         except Exception as e:  # noqa: BLE001

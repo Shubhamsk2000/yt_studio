@@ -163,6 +163,8 @@ def archive(ws: Path, channel: str | None, exclude: str = "") -> tuple[list[Cand
         for c in sel.clips:
             if reviews.get(c.id) == "rejected":
                 continue
+            if c.segments:  # a mix: its times aren't the video's, and its moments are in the archive as stories
+                continue
             out.append(Candidate("", d.name, d, c, meta.title, reviews.get(c.id), same))
             n += 1
         projects += n > 0

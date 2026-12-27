@@ -5,6 +5,24 @@ shorts with face tracking and word-by-word captions, made in each channel's own 
 exported from one web app. Everything runs locally on CPU; an AI model (Gemini free tier by default)
 picks the moments.
 
+```mermaid
+flowchart LR
+    a["Link or file"] --> b["Download"] --> c["Transcribe"] --> d["AI finds<br/>moments"] --> e["Reframe<br/>to 9:16"]
+    e --> f["Captions<br/>and effects"] --> g["Previews"] --> h{"You approve"} --> i["HD export"]
+```
+
+## Documentation
+
+| Read this | For |
+|---|---|
+| This page | Setup and what the studio can do |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, with flow diagrams, and where to change things |
+| [docs/REFERENCE.md](docs/REFERENCE.md) | Commands, project files, settings, API, code map, troubleshooting |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | Running it on AWS |
+| [VIRAL_PLAN](docs/VIRAL_PLAN.md), [EDITOR_PLAN](docs/EDITOR_PLAN.md), [AI_MEMORY_PLAN](docs/AI_MEMORY_PLAN.md) | Plans and the reasons behind them |
+
+After changing Python code, restart the server (`sudo systemctl restart studio`): it keeps running the old code until then.
+
 ## Setup (once)
 
 ```bash
@@ -65,7 +83,8 @@ what is running. `shorts serve` starts the same Studio.
 
 The AI picks moments (find pass + editor pass, YouTube "Most replayed" data when available), 9:16 reframing with
 face tracking (facecam-over-gameplay gets a split layout), tightened pauses, word-by-word captions, an on-screen hook,
-loudness at −14 LUFS. Finished files: `data/shorts/exports/<video>/` (each `.mp4` with a `.txt` holding the title,
+loudness at −14 LUFS. When the source has its own captions
+burned in along the bottom, that strip is cropped away (`captions.hide_source` in `src/shorts/config.py`). Finished files: `data/shorts/exports/<video>/` (each `.mp4` with a `.txt` holding the title,
 description and hashtags).
 
 Long videos and live streams (up to 36 h): when the whole video wouldn't fit comfortably (`download.mode: auto`),
@@ -81,12 +100,18 @@ English podcasts, or blank), edit it with a live preview, start a project for it
 A new project is made for a channel (New project dialog), and the channel decides:
 
 - **format**: `moments` (one continuous stretch per short, pauses cut) or `story` (each short is one whole
-  incident condensed into 22–55 s: hook → build-up → payoff → reaction, cut from many pieces in order)
+  incident condensed into 22–55 s: hook → build-up → payoff → reaction, cut from 8-16 pieces of 1-4 s in order;
+  silent footage is cut out, and a cut that is still slow or too short goes back to the AI once)
+  Story channels also get up to 2 **mix** shorts per video (`mix_max` in `src/shorts/config.py`, 0 = none): 4-6
+  different moments from all over the video, numbered on screen ("#1 CURSED PICTURES"). They need at least 4 stories.
+  A mix can be edited like any clip, except that it can't be trimmed.
 - **style**: `clean` (plain cut) or `viral` (action notes like `*TIPS $1,000*`, zoom cuts, punch-ins, flashes on
   beat changes, whoosh/hit/pop sound effects, a slow-motion instant replay, punchier colours, the channel handle)
 - **niche, creators, title style, example titles, hashtags**: told to the AI when it picks and titles shorts
 - **settings**: any `configs/shorts.yaml` section, overridden for this channel's projects only (e.g. loudness,
-  caption font, Whisper language for a Hindi channel)
+  caption font)
+
+Transcription is English only for now: a channel's language setting is saved but not used yet.
 
 Adding a channel (gameplay, Hindi podcasts, ...) is adding a file; projects list and filter by channel.
 Story shorts are checked by a video model (Gemini watches each condensed cut at 1 fps / 240p) which places the
@@ -99,7 +124,7 @@ plan behind this are in [docs/VIRAL_PLAN.md](docs/VIRAL_PLAN.md).
 On the Projects page: **make a compilation**, type what it's about ("top 5 times Speed got humbled", "funniest
 moments") and pick a channel. You get one Short made of 4–6 moments from every video you've already processed:
 
-1. **Pick moments**: the archive is every project's picks (rejected ones left out; approved ones and the channel's
+1. **Pick moments**: the archive is every project's picks (rejected ones and mixes left out; approved ones and the channel's
    own videos first). The AI shortlists the picks that fit the theme, then cuts each one to a tight 4–16 s stretch
    (setup, punchline, reaction) and puts them in order: a **countdown** (`#5 … #1`, the best last) or a **montage**.
 2. **Join moments**: each stretch is cut from its project's clip video (fetched again if it's gone), evened out

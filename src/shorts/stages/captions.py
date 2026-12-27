@@ -15,13 +15,14 @@ from pathlib import Path
 
 from ..config import CaptionCfg, Config, HookCfg, StyleCfg, with_job_layout
 from ..text import merge_fragments
-from ..models import Clip, Selection, Transcript, VideoMeta, load_json
+from ..models import Clip, ReframePlan, Selection, Transcript, VideoMeta, load_json
 from common.progress import Reporter
 from . import fx as fxmod
-from . import pacing
+from . import mix, pacing
 from .canvas import canvas
 from . import framing
-from .reframe import pip_bottom, split_panel_frac, visible_text_boxes
+from .reframe import (caption_band, pip_bottom, plan_path, source_caption_keep, split_panel_frac,
+                      visible_text_boxes)
 from .select import OUT as SELECTION
 
 CAPTIONS_DIR = "captions"
@@ -96,10 +97,11 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
     """Pacing + cold open + captions for one clip -> edits/<id>.json and captions/<id>.ass.
     Returns (keep, flash, caption lines); no .ass is left when the clip has neither captions nor a hook."""
     cfg = with_job_layout(cfg, job_dir)
+    t = mix.view(t, c)
     cc = cfg.captions
     cv = canvas(cfg, W, H, c)  # tweet card: everything sits inside its video window
     keep = None
-    audio = (pacing.ClipAudio(job_dir / "audio.wav", c.start, c.duration)
+    audio = (mix.clip_audio(job_dir, c)
              if cfg.pacing.enabled or cfg.cold_open.enabled else None)
     if cfg.pacing.enabled:
         keep = pacing.keep_segments(spoken_spans(t, c), c.duration, cfg.pacing, audio)
@@ -109,7 +111,8 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
 
     words = edit_words(clip_words(t, c, cc), keep, c.duration, cc, lead)
     fx = fxmod.plan(c, keep, lead, cfg.style, [w.start for w in words])
-    pacing.save_edits(job_dir, c, keep, flash, fx.to_dict() if fx.active else None)
+    keep_h = source_keep(job_dir, cfg, meta, c)
+    pacing.save_edits(job_dir, c, keep, flash, fx.to_dict() if fx.active else None, keep_h)
     lines = build_lines(words, cc) if cc.enabled else []
     hook = hook_text(c) if cfg.hook.enabled and (c.show_hook or not cfg.hook.auto) else ""
     if cv.framed:
@@ -119,7 +122,8 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
             and not any(text for _, text in fx.chapters):
         p.unlink(missing_ok=True)
         return keep, flash, 0
-    plan, seam, line_y = _placer(job_dir, cfg, meta, c, keep, lead)
+    plan, seam, line_y = _placer(job_dir, cfg, meta, c, keep, lead, keep_h)
+    line_y = clear_of_notes(line_y, fx.actions, cfg.style, cc)
 
     hook_min_y = None
     if hook and plan is not None:  # keep the hook clear of the facecam (corner or top panel) while it shows
@@ -142,12 +146,40 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
     return keep, flash, len(lines)
 
 
-def _placer(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip, keep: list[pacing.Span] | None, lead: float):
+def source_keep(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip) -> float:
+    """How much of the frame height to draw so the video's own burned-in captions don't show under ours."""
+    if not cfg.captions.hide_source:
+        return 1.0
+    plan = framing.load_plan(job_dir, c, cfg, meta)
+    if plan is None or not plan.texts:
+        return 1.0
+    keep = source_caption_keep(plan)
+    if keep < 1 or not caption_band(plan)[1]:
+        return keep
+    mine = plan_path(job_dir, c)
+    return source_caption_keep(plan, [load_json(ReframePlan, p) for p in mine.parent.glob("*.json") if p != mine])
+
+
+def clear_of_notes(line_y, actions: list[tuple[float, str]], st: StyleCfg, cc: CaptionCfg):
+    """line_y, except that a line never moves up onto an action note that is showing (to dodge a sign, say)."""
+    def placed(start: float) -> int | None:
+        y = line_y(start)
+        if y is not None and y - cc.size * 0.6 < st.action_y * H and y < cc.position * H - cc.size * 0.6 \
+                and any(t - 0.6 < start < t + st.action_s for t, _ in actions):
+            return None
+        return y
+    return placed
+
+
+def _placer(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip, keep: list[pacing.Span] | None, lead: float,
+            keep_h: float = 1.0):
     """(framing plan, seam(shot), line_y(start on the output timeline)): where the caption line of each moment
     goes, shared by the burned-in captions and the editor's live preview."""
     cc = cfg.captions
     cv = canvas(cfg, W, H, c)
     plan = framing.load_plan(job_dir, c, cfg, meta)
+    if plan is not None:
+        plan = plan.model_copy(update={"keep_h": keep_h})
     win_aspect = cv.win[2] / cv.win[3]
 
     def seam(shot) -> int | None:
@@ -209,8 +241,8 @@ def preview(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip) -> dict:
     if not cfg.cold_open.enabled:
         flash = None
     lead = flash[1] - flash[0] if flash else 0.0
-    lines = build_lines(edit_words(clip_words(_transcript(job_dir), c, cc), keep, c.duration, cc, lead), cc)
-    _, _, line_y = _placer(job_dir, cfg, meta, c, keep, lead)
+    lines = build_lines(edit_words(clip_words(mix.view(_transcript(job_dir), c), c, cc), keep, c.duration, cc, lead), cc)
+    _, _, line_y = _placer(job_dir, cfg, meta, c, keep, lead, pacing.load_keep_h(job_dir, c))
 
     def back(x: float) -> float:  # output timeline -> clip seconds (what the editor's player shows)
         return round(pacing.unmap(max(0.0, x - lead), keep), 3)

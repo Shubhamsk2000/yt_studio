@@ -255,7 +255,7 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, force: bool = False,
     if out.exists() and not force:
         sel = load_json(Selection, out)
         # an offline pick is a stopgap: try the AI again on the next run; a new focus note picks again
-        story = bool(sel.clips) and all(c.mode == "story" for c in sel.clips)
+        story = bool(sel.clips) and all(c.mode in ("story", "mix") for c in sel.clips)
         same_mode = not sel.clips or story == (cfg.select.mode == "story")
         if (sel.source == "gemini" or not _has_key()) and _same_focus(sel.focus, focus) and same_mode:
             return sel, describe(sel, cached=True)
@@ -346,6 +346,9 @@ def describe(sel: Selection, cached: bool = False) -> str:
     n = len(sel.clips)
     if sel.source == "gemini":
         msg = f"{n} moment{'s' * (n != 1)} · {sel.model}"
+        mixes = sum(c.mode == "mix" for c in sel.clips)
+        if mixes:
+            msg = f"{n - mixes} stories + {mixes} mix{'es' * (mixes != 1)} · {sel.model}"
         if sel.candidates:
             msg += f" · {sel.candidates} proposed"
         if sel.focus:

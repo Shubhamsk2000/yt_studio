@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from ..config import Config
 from ..models import Clip, Selection, VideoMeta, load_json, save_json
 from common import ffmpeg
+from . import mix
 from common.progress import Reporter
 from common.sysinfo import free_disk_gb
 
@@ -108,7 +109,7 @@ def resolve(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config | None = None,
     if e and (sources_dir(job_dir) / e.file).exists() and covers(e, c):
         return sources_dir(job_dir) / e.file, shifted(c, e.offset)
     full = full_source(job_dir, meta)
-    if full:
+    if full and not c.segments:  # a mix only exists as its joined file
         return full, c
     if cfg is None:
         raise SourceError(f"No video for clip {c.id}: run the pipeline again to fetch it")
@@ -164,6 +165,7 @@ def ensure(job_dir: Path, meta: VideoMeta, cfg: Config, clips: list[Clip],
                                      and covers(e, c) and trusted(job_dir, e, c))]
     if not todo:
         return 0, 0
+    todo.sort(key=lambda c: bool(c.segments))  # mixes last: they reuse the stories' footage
     sources_dir(job_dir).mkdir(exist_ok=True)
     for c in todo:
         if c.id in idx.clips:  # its video is replaced: what was analysed / rendered from the old one goes too
@@ -178,9 +180,12 @@ def ensure(job_dir: Path, meta: VideoMeta, cfg: Config, clips: list[Clip],
         el = time.monotonic() - t0
         eta = f" · ~{(el / i * (len(todo) - i)) / 60:.0f} min left" if i >= 2 else ""
         report(i / len(todo), f"Clip {i + 1}/{len(todo)}: {'cutting' if full else 'downloading'} "
-                              f"{_hms(c.start)}–{_hms(c.end)}{eta}")
+                              f"{_hms(c.source_start)}–{_hms(c.source_start + c.duration)}{eta}"
+               if not c.segments else f"Clip {i + 1}/{len(todo)}: joining {len(c.segments)} pieces{eta}")
         a, b = need_range(c, meta, cfg)
-        if full:
+        if c.segments:
+            e = mix.build_video(job_dir, meta, cfg, c, idx, full, fetcher, report)
+        elif full:
             e = cut_local(full, a, b, sources_dir(job_dir) / f"{c.id}.mkv")
         else:
             e = fetcher.fetch(job_dir, c, a, b, idx)

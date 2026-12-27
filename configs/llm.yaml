@@ -67,7 +67,13 @@ providers:
     kind: openai
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
-    models: [llama-3.3-70b-versatile]
+    models: [openai/gpt-oss-120b, openai/gpt-oss-20b]
+    # Groq's Cloudflare blocks Python's default User-Agent (HTTP 403, error 1010: looks like a refused key)
+    headers: {User-Agent: python-client/1.0}
+    # without this, longer answers failed with HTTP 400 "Failed to validate JSON"
+    extra_body: {reasoning_effort: low}
+    # Tested 2026-12-25, free tier (8000 tokens/min per model): 5 and 10 min windows work (about 2 s). A 20 min window
+    # (select.window_min) is too large (HTTP 413), so keep Groq as a fallback, not the main clip picker.
     min_interval_s: 2
 
   # A model running on this machine (ollama serve). No key needed.

@@ -105,7 +105,7 @@ def _clip_story() -> Clip:
 def test_fx_plan_places_effects_on_the_output_timeline():
     c = _clip_story()
     keep = pacing.story_keep(c, None)
-    st = StyleCfg(**{**fxmod.StyleCfg().model_dump(), "zoom_cuts": True, "flash": True, "punch_in": True,
+    st = StyleCfg(**{**fxmod.StyleCfg().model_dump(), "zoom_cuts": True, "zoom_every_s": 2.6, "flash": True, "punch_in": True,
                      "action_captions": True, "replay": True, "sfx": True})
     p = fxmod.plan(c, keep, 0.0, st, word_starts=[1, 3, 5, 9, 12, 15, 19, 21, 24])
     assert p.total == 28.0                       # 8 + 10 + 10 seconds kept
@@ -178,3 +178,59 @@ def test_channel_save_load_delete(tmp_path):
     assert delete_channel(ch.id, tmp_path)
     assert list_channels(tmp_path) == []
     assert (tmp_path / ".deleted").is_dir()
+
+
+def test_cut_holds_removes_wordless_footage_but_keeps_the_landing():
+    words = [Word(text="look", start=0, end=0.5, prob=1), Word(text="now", start=6, end=6.5, prob=1),
+             Word(text="wow", start=12, end=12.5, prob=1)]
+    got = story.cut_holds([(0.0, 13.0, "build")], words)
+    assert [(round(a, 2), round(b, 2)) for a, b, _ in got] == [(0, 0.8), (5.92, 6.8), (11.92, 13)]
+    got = story.cut_holds([(0.0, 13.0, "build")], words, key_t=6.5)
+    assert round(got[1][1], 2) == round(6.5 + story.REACTION_TAIL_S, 2)
+    close = [Word(text="a", start=0, end=0.5, prob=1), Word(text="b", start=0.9, end=1.4, prob=1)]
+    assert story.cut_holds([(0.0, 1.5, "hook")], close) == [(0.0, 1.5, "hook")]
+
+
+def test_beats_are_labelled_when_the_model_calls_everything_build():
+    ps = [(0, 2, "build"), (5, 7, "build"), (9, 11, "build"), (20, 22, "build")]
+    assert [b for *_, b in story.label_beats(ps, 10.5)] == ["hook", "build", "payoff", "reaction"]
+    named = [(0, 2, "hook"), (5, 7, "build"), (9, 11, "payoff")]
+    assert story.label_beats(named, 6.0) == named and story.label_beats(ps, None) == ps
+
+
+def _talk(n: int) -> list[Sentence]:  # n lines of 3 s, no pauses inside
+    return _ss([(i * 4, i * 4 + 3, f"line {i} is said right here now") for i in range(n)])
+
+
+def _answer(ids: list[tuple[int, int]]) -> dict:
+    return {"stories": [_story(key_id=ids[-1][0], actions=[], pieces=[
+        {"first_id": a, "last_id": b, "beat": "build"} for a, b in ids])]}
+
+
+def test_a_slow_cut_goes_back_to_the_model_once_and_the_better_edit_wins(monkeypatch, tmp_path):
+    from common import llm
+    from shorts.models import Transcript, VideoMeta
+
+    ss = _talk(40)
+    slow, fast = _answer([(0, 5), (20, 21)]), _answer([(i, i) for i in range(0, 36, 4)])
+    incidents = {"incidents": [{"start_id": 0, "end_id": 39, "title": "x", "summary": "y", "funny_score": 8,
+                                "story_score": 8}]}
+    for second, want in ((fast, 9), (slow, None), (llm.LLMError("quota"), None)):
+        prompts, answers = [], [incidents, slow, second]
+
+        def fake(prompt, *a, **k):
+            prompts.append(prompt)
+            x = answers.pop(0)
+            if isinstance(x, Exception):
+                raise x
+            return x, "m"
+        monkeypatch.setattr(llm, "generate_json", fake)
+        t = Transcript.model_construct(sentences=ss)
+        meta = VideoMeta.model_construct(title="t", duration=160.0, channel=None)
+        sel = story.select_stories(t, meta, _cfg(story_min_s=22, story_max_s=55), tmp_path, lambda *a: None)
+        assert len(prompts) == 3 and "without a cut" in prompts[2]   # asked again exactly once
+        assert len(sel.clips) == 1
+        if want:
+            assert len(sel.clips[0].pieces) == want
+        else:  # no better edit: the first one is kept, never lost
+            assert max(b - a for a, b in sel.clips[0].pieces) > story.SLOW_PIECE_S

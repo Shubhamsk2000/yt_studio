@@ -32,7 +32,7 @@ from ..models import Clip, ReframePlan, Selection, Shot, VideoMeta, load_json
 from common.progress import Reporter
 from common import ffmpeg
 from .captions import ass_path, refresh_clip
-from .pacing import edits_path, kept_duration, load_edits, load_fx
+from .pacing import edits_path, kept_duration, load_edits, load_fx, load_keep_h
 from .fx import FxPlan
 from common.paths import PROJECT_ROOT
 from .canvas import Canvas, canvas, canvas_key
@@ -129,6 +129,8 @@ def render_clip(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config, rs: Render
     ass = ass_path(job_dir, c)
     ass = ass if (cfg.captions.enabled or cfg.hook.enabled) and ass.exists() else None
     plan = framing.load_plan(job_dir, c, cfg, meta)
+    if plan is not None:
+        plan = plan.model_copy(update={"keep_h": load_keep_h(job_dir, c)})
     cv = canvas(cfg, rs.width, rs.height, c, job_dir)
     keep, flash = load_edits(job_dir, c)
     keep = keep if cfg.pacing.enabled or c.pieces else None  # a story's pieces are its content, not pacing
@@ -399,7 +401,8 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
     n_est = max(1, round(sum(b - a for a, b in ranges) * meta.fps))
     kept = _kept_frames(n_est, meta.fps, keep)
     interp = cv2.INTER_LINEAR if rs.fast else None
-    draw = Framer(cv or Canvas(out_w, out_h, (0, 0, out_w, out_h)), meta, rc, cv2, interp)
+    draw = Framer(cv or Canvas(out_w, out_h, (0, 0, out_w, out_h)), meta, rc, cv2, interp,
+                  plan.keep_h if plan else 1.0)
     fxd = FxDraw(fx if fx is not None and fx.active else None, out_fps, cv2)
     replay_buf: list[np.ndarray] = []   # the replayed moment, JPEG-encoded (a few MB instead of hundreds)
     ra, rb = fx.replay if fx is not None and fx.replay else (None, None)
@@ -539,7 +542,8 @@ class Framer:
     """Draws one output frame: the layout (compose) into the canvas window; with a tweet card, over a
     blurred copy of the frame and under the card (its transparent window gives the video rounded corners)."""
 
-    def __init__(self, cv: Canvas, meta: VideoMeta, rc: ReframeCfg, cv2, interp=None):
+    def __init__(self, cv: Canvas, meta: VideoMeta, rc: ReframeCfg, cv2, interp=None, keep_h: float = 1.0):
+        self.keep_h = keep_h
         self.cv, self.meta, self.rc, self.cv2, self.interp = cv, meta, rc, cv2, interp
         self.card = None
         if cv.framed and cv.card is not None:
@@ -555,6 +559,10 @@ class Framer:
 
     def __call__(self, frame: np.ndarray, shot: Shot | None, i: int) -> np.ndarray:
         cv = self.cv
+        # the source's own captions along the bottom are cut off (a facecam layout has its own crops: left alone)
+        if self.keep_h < 1 and not (shot is not None and shot.mode == "split" and shot.cams
+                                    and self.rc.screen_layout != "track"):
+            frame = frame[:max(2, round(frame.shape[0] * self.keep_h))]
         if not cv.framed:
             return compose(frame, shot, i, cv.W, cv.H, self.meta, self.rc, self.cv2, self.interp)
         x, y, w, h = cv.win

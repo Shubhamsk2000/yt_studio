@@ -81,6 +81,7 @@ def view(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config) -> dict:
         "flash": flash,
         "layout": {
             "out_w": 1080, "out_h": 1920, "fit_y": rc.fit_y, "fit_dim": rc.fit_dim,
+            "keep_h": pacing.load_keep_h(job_dir, c),
             "screen_layout": rc.screen_layout, "background": rc.background,
             "max_aspect": round(framing.max_aspect(meta.width, meta.height), 4),
         },
@@ -167,6 +168,8 @@ def trim_view(job_dir: Path, meta: VideoMeta, c: Clip) -> dict:
 
 def trimmed(t: Transcript, meta: VideoMeta, c: Clip, start: float, end: float) -> Clip:
     """The clip with a new start/end (source seconds); sentences and text follow. Raises ValueError."""
+    if c.segments:
+        raise ValueError("A mix is made of separate moments: it can't be trimmed")
     start, end = round(start, 3), round(end, 3)
     if start < 0 or (meta.duration and end > meta.duration + 0.05):
         raise ValueError("The new range goes past the video")

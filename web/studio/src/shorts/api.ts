@@ -211,6 +211,8 @@ export interface Clip {
   title: string;
   hook: string;
   reason: string;
+  mode?: "moment" | "story" | "mix";
+  segments?: [number, number][];  // mix: the source ranges it plays, in order (start/end are then its own timeline)
   scores: ClipScores;
   score: number;
   emphasis_words: string[];
@@ -231,6 +233,9 @@ export interface Clip {
   final_url: string | null;
   upload_text: string;
 }
+
+/** Where a clip starts in the source video (a mix: its first moment). */
+export const sourceStart = (c: Pick<Clip, "start" | "segments">) => c.segments?.[0]?.[0] ?? c.start;
 
 export interface ClipsData {
   source: "gemini" | "heuristic";
@@ -337,7 +342,7 @@ export interface EditorData {
   split: SplitSize | null;  // window sizes of the cam-on-top layout (null = automatic)
   keep: [number, number][] | null;
   flash: [number, number] | null;
-  layout: { out_w: number; out_h: number; fit_y: number; fit_dim: number; screen_layout: ScreenLayout; background: Background; max_aspect: number };
+  layout: { out_w: number; out_h: number; fit_y: number; fit_dim: number; keep_h?: number; screen_layout: ScreenLayout; background: Background; max_aspect: number };
   hook: { enabled: boolean; auto: boolean; text: string; position: number; y: number | null; duration_s: number; size: number; max_chars_per_line: number };
   captions: EditorCaptions;
   clip: Clip;
