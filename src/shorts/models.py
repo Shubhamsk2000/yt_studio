@@ -99,7 +99,10 @@ class Clip(BaseModel):
     hook_y: float | None = None  # hook banner's vertical centre set in the editor (fraction of the height);
                                  # None = the settings' position (moved below a top facecam when needed)
     # story shorts (select.mode "story"): one incident condensed from many pieces
-    mode: str = "moment"         # "moment" | "story"
+    mode: str = "moment"         # "moment" | "story" | "mix"
+    # mix shorts (stages/mix.py): source ranges played back to back. start/end/pieces/actions are then on the mix's
+    # own timeline (from 0), not the source's
+    segments: list[list[float]] = []
     pieces: list[list[float]] = []  # kept parts in source seconds, in order (start/end span them all)
     beats: list[str] = []        # the beat of each piece: hook, build, payoff, reaction
     actions: list[Action] = []   # on-screen action notes
@@ -113,6 +116,11 @@ class Clip(BaseModel):
     @property
     def duration(self) -> float:
         return self.end - self.start
+
+    @property
+    def source_start(self) -> float:
+        """Where in the source video it starts (a mix: its first moment)."""
+        return self.segments[0][0] if self.segments else self.start
 
 
 class Focus(BaseModel):
@@ -183,6 +191,8 @@ class ReframePlan(BaseModel):
     samples: list[FaceSample] = []
     overlays: list[list[float]] = []  # faces on on-screen graphics, ignored (cx, cy, w, h)
     texts: list[TextSample] = []      # on-screen text the captions should stay clear of
+    keep_h: float = 1.0               # part of the frame height that is drawn, from the top: less than 1 cuts off the
+                                      # source's own burned-in captions (set from the clip's edits, not analysed)
     cam_hints: list[list[float]] = [] # cam boxes from the video's other clips this plan was made with
 
     def shot_at(self, frame: int) -> Shot:

@@ -22,7 +22,7 @@ from pathlib import Path
 from ..config import Config, SelectCfg
 from ..models import Action, Clip, ClipScores, Selection, Sentence, Transcript, VideoInfo, VideoMeta
 from common.progress import Reporter
-from . import select as sel_mod
+from . import mix, select as sel_mod
 
 BEATS = ("hook", "build", "payoff", "reaction")
 PIECE_LEAD_S = 0.08      # air before a piece's first word
@@ -30,6 +30,13 @@ PIECE_TAIL_S = 0.15      # ...and after its last
 REACTION_TAIL_S = 1.2    # the last piece keeps this much after the last word (the reaction lands)
 MERGE_GAP_S = 0.35       # pieces closer than this are joined (no cut that small)
 STORIES_PER_CALL = 4
+# Pace: a short that stays on one unbroken stretch of footage gets swiped away. The model is asked for many short
+# pieces; wordless footage inside them is cut here, and a cut that is still slow goes back to the model once.
+HOLD_GAP_S = 0.7         # wordless longer than this inside a piece is cut out...
+HOLD_TAIL_S = 0.3        # ...except this much after the word before it
+SLOW_PIECE_S = 6.0       # one unbroken stretch longer than this = a slow cut
+MIN_PIECES = 6           # fewer stretches than this (in a short of SHORT_GAG_S or more) = a slow cut
+SHORT_GAG_S = 18.0
 
 SYSTEM = """You are the head editor of a viral YouTube Shorts edit channel with millions of subscribers. \
 You turn long videos into complete mini stories under a minute: a hook in the first second, a fast build-up, \
@@ -44,6 +51,10 @@ INCIDENT_PROMPT = """Video: "{title}"{by}
 List EVERY self-contained incident in this part that could be told as a complete mini story: something
 happens, it builds up, and it pays off (a fail, a prank, a savage reply, chaos, a challenge won or lost, a
 wholesome surprise, someone losing it). An incident can be 20 seconds or up to {max_min:.0f} minutes long.
+Take the WHOLE arc, not just its last moment: start where the goal, dare or problem first comes up and end
+after the reaction. Arcs of 2-8 minutes where things change (new place, new person, an attempt, a fail, another
+attempt, the result) make the best shorts, because they can be cut into many different moments. Someone
+sitting in one spot talking about one thing is weak however funny the line is: cap its story_score at 5.
 Skip rules being explained, sponsors, intros and outros. Include weaker ones too, the scores rank them.
 
 For each incident:
@@ -77,10 +88,20 @@ Condense EACH incident into one complete short of {min_s:.0f}-{max_s:.0f} second
 lines you keep). Pick the lines to keep as pieces, in their original order:
 - hook: the 1-2 lines that make a stranger stop scrolling: the premise, the stakes, or the craziest line.
   The first piece must make sense on its own (no "he/that/this" pointing at earlier context).
-- build: only the lines that move the story forward. Drop logistics, repeats, walking around, filler.
+- build: 5-12 quick moments spread over the WHOLE incident, each one a new step: a new action, person, place,
+  attempt, setback or escalation. Jump over everything between them. Drop logistics, repeats and filler.
 - payoff: the line(s) where it lands: the result, the punchline, the twist.
 - reaction: the reaction right after the payoff (laughing, screaming, "no way"). End there, never on a plug.
-Pieces are line ranges [first_id, last_id] from that incident only, in order, not overlapping. Use 3-9 pieces.
+Pieces are line ranges [first_id, last_id] from that incident only, in order, not overlapping.
+
+PACE decides whether people keep watching. The short must feel like many moments, never one continuous clip:
+- 8-16 pieces. Each piece is ONE line, or two very short ones, 1-4 seconds. Never longer than {slow_s:.0f} seconds.
+- Leave lines out BETWEEN pieces. Neighbouring lines kept one after another play as one unbroken shot: at most
+  2 in a row, only the payoff may keep 3.
+- Cover the incident from its start to its end; don't take most of the pieces from one part of it.
+- Every piece still has to follow from the one before for someone who never saw the video.
+- The short must still reach {min_s:.0f} seconds: get there with MORE pieces, not longer ones.
+- A very short incident may use fewer pieces: then make the short shorter, never pad it.
 
 Also write for each short:
 - title: {title_style}
@@ -129,7 +150,7 @@ STORY_SCHEMA = {
 
 def select_stories(t: Transcript, meta: VideoMeta, cfg: Config, cache_dir: Path, report: Reporter,
                    refresh: bool = False, info: VideoInfo | None = None, marks=None, focus=None) -> Selection:
-    from common.llm import generate_json
+    from common.llm import LLMError, generate_json
 
     sc = cfg.select
     ss = t.sentences
@@ -169,7 +190,7 @@ def select_stories(t: Transcript, meta: VideoMeta, cfg: Config, cache_dir: Path,
         blocks = [incident_block(inc, ss, f"I{g * STORIES_PER_CALL + k + 1}") for k, inc in enumerate(group)]
         prompt = STORY_PROMPT.format(
             title=meta.title, by=by, about=about, channel=channel, n=len(group), blocks="\n\n".join(blocks),
-            min_s=sc.story_min_s, max_s=sc.story_max_s,
+            min_s=sc.story_min_s, max_s=sc.story_max_s, slow_s=SLOW_PIECE_S,
             title_style=cfg.channel.title_style or "short and catchy, max 60 characters, no hashtags",
             title_examples="; ".join(f'"{x}"' for x in cfg.channel.title_examples[:8]) or "(none)")
         data, model = generate_json(
@@ -178,19 +199,96 @@ def select_stories(t: Transcript, meta: VideoMeta, cfg: Config, cache_dir: Path,
             min_interval_s=sc.min_interval_s, task="shorts.story", on_status=lambda m: report(None, m))
         calls += 1
         names = {f"I{g * STORIES_PER_CALL + k + 1}": inc for k, inc in enumerate(group)}
-        answers = data.get("stories") or []
-        for k, st in enumerate(answers):
-            inc = match_incident(st.get("incident"), names, k if len(answers) == len(group) else None)
-            c, why = build_story(st, inc, ss, meta.duration, cfg)
+        built = _build_all(data, names, ss, meta.duration, cfg)
+        slow = {n: why for n, (c, no) in built.items() if (c is not None or no == "too short")
+                and (why := pace_problem(c, names.get(n), ss, sc))}
+        if slow:  # one more try for these, told what is wrong with each
+            report(None, f"{len(slow)} cut{'s' * (len(slow) != 1)} too slow or too short; asking for a better edit…")
+            order = [n for n in names if n in slow]
+            again = STORY_PROMPT.format(
+                title=meta.title, by=by, about=about, channel=channel, n=len(order),
+                blocks="\n\n".join(incident_block(names[n], ss, n) for n in order),
+                min_s=sc.story_min_s, max_s=sc.story_max_s, slow_s=SLOW_PIECE_S,
+                title_style=cfg.channel.title_style or "short and catchy, max 60 characters, no hashtags",
+                title_examples="; ".join(f'"{x}"' for x in cfg.channel.title_examples[:8]) or "(none)")
+            again += "\nYour previous edit of these had a problem. Fix exactly this:\n" + "\n".join(
+                f"- {n}: {slow[n]}" for n in order)
+            try:
+                redo, model = generate_json(
+                    again, STORY_SCHEMA, models=[sc.model, *sc.fallback_models], cache_dir=cache_dir, system=SYSTEM,
+                    refresh=refresh, temperature=sc.temperature, timeout_s=sc.timeout_s, max_retries=sc.max_retries,
+                    min_interval_s=sc.min_interval_s, task="shorts.story", on_status=lambda m: report(None, m))
+                calls += 1
+                for n, (c, why) in _build_all(redo, {n: names[n] for n in order}, ss, meta.duration, cfg).items():
+                    if n in built and pace_cost(c, sc) < pace_cost(built[n][0], sc):
+                        built[n] = (c, why)
+            except LLMError as e:  # the first cut still works
+                report(None, f"No better edit ({str(e)[:120]}); keeping the first one")
+        for c, why in built.values():
             if c is None:
                 rejected[why] = rejected.get(why, 0) + 1
             else:
                 clips.append(c)
     clips = dedupe(sorted(clips, key=lambda c: -c.score))[:sc.max_clips]
+    if getattr(sc, "mix_max", 0) and len(clips) >= mix.MIN_MOMENTS:
+        report(0.97, "Mixing the best moments of the whole video…")
+
+        def ask(prompt: str, schema: dict) -> dict:
+            return generate_json(
+                prompt, schema, models=[sc.model, *sc.fallback_models], cache_dir=cache_dir, system=SYSTEM,
+                refresh=refresh, temperature=sc.temperature, timeout_s=sc.timeout_s, max_retries=sc.max_retries,
+                min_interval_s=sc.min_interval_s, task="shorts.story", on_status=lambda m: report(None, m))[0]
+        try:
+            mixes = mix.select_mixes(clips, ss, meta, cfg, ask, by, about, channel)
+            calls += 1
+            report(None, f"{len(mixes)} mix short{'s' * (len(mixes) != 1)} made")
+            clips = sorted([*clips, *mixes], key=lambda c: -c.score)
+        except LLMError as e:  # the stories are still good
+            report(None, f"No mix shorts this time ({str(e)[:120]})")
     for r, c in enumerate(clips, 1):
         c.rank = r
     return Selection(source="gemini", model=model, calls=calls, candidates=len(raw), rejected=rejected,
                              clips=clips, note=None if clips else "No incident made a complete story")
+
+
+def _build_all(data: dict, names: dict[str, dict], ss: list[Sentence], duration: float, cfg: Config
+               ) -> dict[str, tuple[Clip | None, str]]:
+    """Every story of one answer, by incident name: (clip, "") or (None, why it was rejected)."""
+    answers = data.get("stories") or []
+    out: dict[str, tuple[Clip | None, str]] = {}
+    for k, st in enumerate(answers):
+        inc = match_incident(st.get("incident"), names, k if len(answers) == len(names) else None)
+        name = next((n for n, x in names.items() if x is inc), f"?{k}")
+        if name in out and out[name][0] is not None:
+            continue
+        out[name] = build_story(st, inc, ss, duration, cfg)
+    return out
+
+
+def pace_cost(c: Clip | None, sc: SelectCfg) -> float:
+    """How far a cut is from the pace we want (0 = fine), to compare two edits of one incident."""
+    if c is None:
+        return 1000.0
+    ds = [b - a for a, b in c.pieces]
+    few = MIN_PIECES - len(ds) if sum(ds) >= SHORT_GAG_S else 0
+    return 2 * max(0.0, max(ds) - SLOW_PIECE_S) + 3 * max(0, few) + max(0.0, sc.story_min_s - sum(ds))
+
+
+def pace_problem(c: Clip | None, inc: dict | None, ss: list[Sentence], sc: SelectCfg) -> str:
+    """What is wrong with this cut's pace or length, in words the model can act on ("" = fine)."""
+    if inc is None:
+        return ""
+    spoken = sum(spoken_s(s) for s in ss[inc["ia"]:inc["ib"] + 1])
+    ds = [b - a for a, b in c.pieces] if c is not None else [0.0]
+    out = []
+    if sum(ds) < sc.story_min_s and spoken > 1.5 * sc.story_min_s:  # there is material for a longer one
+        out.append(f"too short ({sum(ds):.0f} s, needs {sc.story_min_s:.0f}-{sc.story_max_s:.0f} s): keep what you "
+                   "had and add more short pieces from parts of the incident you skipped")
+    if max(ds) > SLOW_PIECE_S:
+        out.append(f"one stretch runs {max(ds):.0f} s without a cut; leave out lines inside it")
+    if len(ds) < MIN_PIECES and sum(ds) >= SHORT_GAG_S:
+        out.append(f"only {len(ds)} pieces for {sum(ds):.0f} s; use more, shorter pieces from across the incident")
+    return "; ".join(out)
 
 
 def _channel_note(cfg: Config) -> str:
@@ -248,8 +346,26 @@ def match_incident(label, names: dict[str, dict], position: int | None = None) -
 
 
 def incident_block(inc: dict, ss: list[Sentence], name: str) -> str:
-    lines = [f"[{s.id}] ({sel_mod._mmss(s.start)}, {s.end - s.start:.1f}s) {s.text}" for s in ss[inc["ia"]:inc["ib"] + 1]]
+    lines = [f"[{s.id}] ({sel_mod._mmss(s.start)}, {spoken_s(s):.1f}s) {s.text}" for s in ss[inc["ia"]:inc["ib"] + 1]]
     return f"### {name}: {inc.get('title', '')} — {inc.get('summary', '')}\n" + "\n".join(lines)
+
+
+def spoken_s(s: Sentence) -> float:
+    """Seconds a line lasts in the short: its silent holds are cut out (cut_holds)."""
+    holds = sum(b.start - a.end - HOLD_TAIL_S for a, b in zip(s.words, s.words[1:]) if b.start - a.end > HOLD_GAP_S)
+    return max(0.1, s.end - s.start - holds)
+
+
+def label_beats(pieces: list[tuple[float, float, str]], key_t: float | None) -> list[tuple[float, float, str]]:
+    """Models often call every piece "build", and then no beat ever changes (no flash, no whoosh). Without a
+    payoff label the key moment's piece is the payoff, what follows it the reaction, and the opening the hook."""
+    if key_t is None or len(pieces) < 3 or any(beat == "payoff" for *_, beat in pieces):
+        return pieces
+    k = max((i for i, (a, _, _) in enumerate(pieces) if a <= key_t), default=0)
+    if k == 0:
+        return pieces
+    return [(a, b, "hook" if i == 0 else "build" if i < k else "payoff" if i == k else "reaction")
+            for i, (a, b, _) in enumerate(pieces)]
 
 
 def build_story(st: dict, inc: dict | None, ss: list[Sentence], duration: float, cfg: Config
@@ -282,12 +398,17 @@ def build_story(st: dict, inc: dict | None, ss: list[Sentence], duration: float,
             clean.append((ia, ib, beat))
     if not clean:
         return None, "no pieces"
+    key = sel_mod._int(st.get("key_id"))
+    key_i = by_id.get(key) if key is not None else None
     pieces = pieces_from_spans(clean, ss, duration)
     if sc.trim_lead_fillers:  # open on the first real word ("So, okay, he jumps" -> "he jumps")
         k = sel_mod.lead_trim(ss[clean[0][0]])
         if k:
             a, b, beat = pieces[0]
             pieces[0] = (max(a, ss[clean[0][0]].words[k].start - PIECE_LEAD_S), b, beat)
+    pieces = cut_holds(pieces, [w for ia, ib, _ in clean for s in ss[ia:ib + 1] for w in s.words],
+                       ss[key_i].end if key_i is not None else None)
+    pieces = label_beats(pieces, ss[key_i].end if key_i is not None else None)
     total = sum(b - a for a, b, _ in pieces)
     while total > sc.story_max_s and len(pieces) > 2:  # too long: drop build-up pieces from the middle
         k = max((k for k in range(1, len(pieces) - 1) if pieces[k][2] == "build"),
@@ -302,8 +423,6 @@ def build_story(st: dict, inc: dict | None, ss: list[Sentence], duration: float,
         return None, "too short"
 
     first, last = clean[0][0], clean[-1][1]
-    key = sel_mod._int(st.get("key_id"))
-    key_i = by_id.get(key) if key is not None else None
     key_t = ss[key_i].end if key_i is not None and any(ia <= key_i <= ib for ia, ib, _ in clean) else None
     actions = []
     for a in st.get("actions") or []:
@@ -346,6 +465,27 @@ def pieces_from_spans(spans: list[tuple[int, int, str]], ss: list[Sentence], dur
             out[-1] = (pa, max(b, out[-1][1]), pbeat if pbeat == beat else (pbeat if beat == "build" else beat))
         else:
             out.append((a, b, beat))
+    return out
+
+
+def cut_holds(pieces: list[tuple[float, float, str]], words, key_t: float | None = None
+              ) -> list[tuple[float, float, str]]:
+    """Cut the wordless footage out of each piece (a line can hold many silent seconds: the transcript only
+    times its words). The moment right after the key line keeps REACTION_TAIL_S: that is where it lands."""
+    out: list[tuple[float, float, str]] = []
+    for a, b, beat in pieces:
+        inside = [w for w in words if w.end > a and w.start < b]
+        t = a
+        for w, nxt in zip(inside, inside[1:]):
+            if nxt.start - w.end <= HOLD_GAP_S:
+                continue
+            lands = key_t is not None and abs(w.end - key_t) < 0.3
+            end, start = w.end + (REACTION_TAIL_S if lands else HOLD_TAIL_S), nxt.start - PIECE_LEAD_S
+            if start - end < MERGE_GAP_S:
+                continue
+            out.append((t, end, beat))
+            t = start
+        out.append((t, b, beat))
     return out
 
 

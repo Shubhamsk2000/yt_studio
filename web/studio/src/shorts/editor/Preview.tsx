@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import type { EditorCaptions, EditorData } from "../api";
-import { FILL, clamp, type Win } from "./frame";
+import { FILL, clamp, keepH, type Win } from "./frame";
 
 export type PreviewOpts = {
   safe: boolean;
@@ -39,7 +39,7 @@ function wrap(text: string, max: number): string[] {
 /** Blurred, dimmed fill of the rectangle: the centre of the frame in its shape, drawn tiny and scaled up. */
 function blurFill(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: EditorData, x: number, y: number, w: number, h: number) {
   const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const vh = video.videoHeight * keepH(d);
   small ??= document.createElement("canvas");
   small.width = Math.max(1, Math.round(w / 14));
   small.height = Math.max(1, Math.round(h / 14));
@@ -186,7 +186,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, video: HTMLVideoElement
   ctx.fillRect(0, 0, W, H);
   if (!video || video.readyState < 2 || !video.videoWidth) return null;
   const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const vh = video.videoHeight * keepH(d);
 
   if (win.cam) {
     drawCamLayout(ctx, video, d, win, W, H);

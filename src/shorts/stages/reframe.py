@@ -32,6 +32,7 @@ from ..config import Config, ReframeCfg, with_job_layout
 from ..models import Clip, FaceSample, ReframePlan, Selection, Shot, TextSample, VideoMeta, load_json, save_json
 from common.progress import Reporter
 from common.ffmpeg import require
+from .mix import join_frames
 from .select import OUT as SELECTION
 
 REFRAME_DIR = "reframe"
@@ -227,6 +228,7 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
     texts: list[TextSample] = []
     edges: list[tuple[int, np.ndarray]] = []  # (frame, packed edge map) per sample: finds facecam borders
     prev_small = prev_gray = None
+    joins = join_frames(clip, meta.fps)
     i = 0
     try:
         size = w * h * 3
@@ -240,7 +242,9 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
             is_cut = False
             if prev_small is not None:
                 is_cut = cut_score(small, prev_small, gray, prev_gray) > rc.cut_threshold
-            if is_cut and i - cuts[-1] >= 2:  # ignore 1-frame flashes
+            if i in joins and i > cuts[-1]:
+                cuts.append(i)
+            elif is_cut and i - cuts[-1] >= 2:  # ignore 1-frame flashes
                 cuts.append(i)
             if i % step == 0 or i == cuts[-1]:
                 _, faces = det.detect(frame)
@@ -272,6 +276,41 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
                        shots=shots, samples=samples, overlays=overlays, texts=texts, cam_hints=cam_hints or [])
 
 
+CAPTION_TOP = 0.75       # burned-in captions sit below this
+CAPTION_SHARE = 0.35     # ...in at least this share of the text checks (1 per second)
+CAPTION_PAD = 0.018      # their dark box reaches this far above the letters
+KEEP_MIN = 0.78          # never cut off more than the bottom 22 %
+
+
+def caption_band(plan: ReframePlan) -> tuple[float | None, bool]:
+    """(top of the source's own burned-in captions or None, is there any text low in the frame at all).
+    Captions are there much of the time and keep changing; a logo or a game's HUD stays the same."""
+    low = [[b for b in t.boxes if b[1] >= CAPTION_TOP] for t in plan.texts]
+    boxes = [b for bs in low for b in bs]
+    n = sum(bool(bs) for bs in low)
+    if n < 5 or n < CAPTION_SHARE * len(low):
+        return None, bool(boxes)
+    seen: dict[tuple, int] = {}
+    for bs in low:
+        for k in {(round(b[0], 2), round(b[1], 2), round(b[2], 2)) for b in bs}:
+            seen[k] = seen.get(k, 0) + 1
+    if max(seen.values()) > 0.4 * n:
+        return None, True
+    tops = sorted(b[1] for b in boxes)
+    return tops[int(len(tops) * 0.03)], True      # the tallest captions, not a stray sign above them
+
+
+def source_caption_keep(plan: ReframePlan, others: list[ReframePlan] | None = None) -> float:
+    """Part of the frame height to draw so the source's captions are gone (1 = all of it). A clip with only a line
+    or two of them is recognised by the video's other clips (others)."""
+    top, any_low = caption_band(plan)
+    if top is None and any_low and others:
+        tops = sorted(t for t in (caption_band(p)[0] for p in others) if t is not None)
+        if len(tops) > len(others) / 2:
+            top = tops[len(tops) // 2]
+    return 1.0 if top is None else round(max(KEEP_MIN, top - CAPTION_PAD), 3)
+
+
 def visible_text_boxes(plan: ReframePlan, fi: int, rc: ReframeCfg) -> list[tuple[float, float, float, float]]:
     """Burned-in text near frame `fi`, mapped into the 9:16 output (fractions of its width/height)."""
     if not plan.texts:
@@ -297,20 +336,23 @@ def visible_text_boxes(plan: ReframePlan, fi: int, rc: ReframeCfg) -> list[tuple
                 continue
             out.append((max(0.0, (x0 - l) / (r - l)), y_of(y0), min(1.0, (x1 - l) / (r - l)), y_of(y1)))
         return out
+    k = plan.keep_h
+    src_h = plan.src_h * k                       # what is drawn: the frame without the strip cut off at the bottom
+    boxes = [(x0, y0 / k, x1, min(1.0, y1 / k)) for x0, y0, x1, y1 in near.boxes if k >= 1 or y0 < k - 0.02]
     if shot.mode == "fit":
-        fg = 9 / 16 * plan.src_h / plan.src_w        # foreground height as a fraction of the output height
+        fg = 9 / 16 * src_h / plan.src_w        # foreground height as a fraction of the output height
         top = min(max(rc.fit_y - fg / 2, 0.0), 1.0 - fg)
-        return [(x0, top + y0 * fg, x1, top + y1 * fg) for x0, y0, x1, y1 in near.boxes]
-    cw = crop_width(plan.src_w, plan.src_h)
+        return [(x0, top + y0 * fg, x1, top + y1 * fg) for x0, y0, x1, y1 in boxes]
+    cw = crop_width(plan.src_w, src_h)
     x = shot.x[min(max(fi - shot.start, 0), len(shot.x) - 1)] if shot.x else 0.5
     a = shot.a[min(max(fi - shot.start, 0), len(shot.a) - 1)] if shot.a else 9 / 16
     top, fg = 0.0, 1.0                                # the window's band in the output (fractions of its height)
     if a > 9 / 16 * 1.01:                             # wider window (editor): full width, band around fit_y
-        cw = min(1.0, a * plan.src_h / plan.src_w)
-        fg = min(1.0, 9 / 16 / (cw * plan.src_w / plan.src_h))
+        cw = min(1.0, a * src_h / plan.src_w)
+        fg = min(1.0, 9 / 16 / (cw * plan.src_w / src_h))
         top = min(max(rc.fit_y - fg / 2, 0.0), 1.0 - fg)
     left = min(max(x - cw / 2, 0.0), 1.0 - cw)
-    for x0, y0, x1, y1 in near.boxes:
+    for x0, y0, x1, y1 in boxes:
         if x1 <= left or x0 >= left + cw:
             continue  # cropped away
         out.append((max(0.0, (x0 - left) / cw), top + y0 * fg, min(1.0, (x1 - left) / cw), top + y1 * fg))

@@ -39,6 +39,12 @@ def load_fx(job_dir: Path, clip: Clip) -> dict | None:
     return json.loads(p.read_text()).get("fx") or None
 
 
+def load_keep_h(job_dir: Path, clip: Clip) -> float:
+    """Part of the frame height that is drawn (ReframePlan.keep_h), decided by the captions stage. 1 = all."""
+    p = edits_path(job_dir, clip)
+    return float(json.loads(p.read_text()).get("keep_h") or 1.0) if p.exists() else 1.0
+
+
 def load_edits(job_dir: Path, clip: Clip) -> tuple[list[Span] | None, Span | None]:
     """(kept segments, cold-open flash), both clip-relative seconds. None = keep everything / no flash."""
     p = edits_path(job_dir, clip)
@@ -55,9 +61,9 @@ def load_keep(job_dir: Path, clip: Clip) -> list[Span] | None:
 
 
 def save_edits(job_dir: Path, clip: Clip, keep: list[Span] | None, flash: Span | None = None,
-               fx: dict | None = None) -> None:
+               fx: dict | None = None, keep_h: float = 1.0) -> None:
     p = edits_path(job_dir, clip)
-    if keep is None and flash is None and not fx:
+    if keep is None and flash is None and not fx and keep_h >= 1:
         p.unlink(missing_ok=True)
         return
     p.parent.mkdir(exist_ok=True)
@@ -68,6 +74,8 @@ def save_edits(job_dir: Path, clip: Clip, keep: list[Span] | None, flash: Span |
         d["flash"] = [round(flash[0], 3), round(flash[1], 3)]
     if fx:
         d["fx"] = fx
+    if keep_h < 1:
+        d["keep_h"] = keep_h
     text = json.dumps(d)
     if not p.exists() or p.read_text() != text:  # unchanged file keeps the render cache valid
         p.write_text(text)

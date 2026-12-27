@@ -28,7 +28,13 @@ export const PRESETS: { label: string; a: number | "max"; hint: string }[] = [
 export const presetValue = (p: (typeof PRESETS)[number], d: EditorData) => (p.a === "max" ? d.layout.max_aspect : p.a);
 
 /** Window width as a fraction of the source width. */
-export const winWidth = (a: number, d: Pick<EditorData, "src_w" | "src_h">) => Math.min(1, (a * d.src_h) / d.src_w);
+export const winWidth = (a: number, d: Pick<EditorData, "src_w" | "src_h" | "layout">) =>
+  Math.min(1, (a * d.src_h * keepH(d)) / d.src_w);
+
+/** Part of the frame height that is drawn, from the top (less than 1: the video's own captions are cut off).
+ * Facecam layouts have their own crops and always use the whole height. */
+export const keepH = (d: Pick<EditorData, "layout"> & { shots?: EditorShot[] }) =>
+  d.layout.screen_layout !== "track" && d.shots?.some((s) => s.mode === "split" && s.cams.length) ? 1 : d.layout.keep_h ?? 1;
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
