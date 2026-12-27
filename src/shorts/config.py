@@ -105,7 +105,10 @@ class ReframeCfg(_Strict):
     static_tolerance: float = 0.05  # subject moves less than this (fraction of width) -> locked crop
     smooth_s: float = 0.5           # smoothing window of a moving crop
     max_speed: float = 0.5          # crop moves at most this fraction of the frame width per second
-    fit_y: float = 0.42             # FIT shots: vertical centre of the full frame (keeps captions clear)
+    # two people too far apart for one 9:16 window: "stack" = one above the other, each framed on the face (podcasts);
+    # "off" = follow the main one, or the whole frame over blur (FIT)
+    two_person: Literal["off", "stack"] = "off"
+    fit_y: float = 0.5              # a picture that doesn't fill the screen: its vertical centre (0.5 = the middle)
     fit_blur: int = 31              # FIT shots: background blur strength
     fit_dim: float = 0.55           # FIT shots: background brightness
     # facecam over gameplay/screen: "pip" (gameplay fills the frame, cam in a top corner),
@@ -135,7 +138,7 @@ class ReframeCfg(_Strict):
     # what is around the video: "blur" = a blurred, dimmed copy of the frame (only visible where the video
     # doesn't fill the frame); "tweet" = the video inside a tweet card (Channel card in Studio) over the blur,
     # with the hook text as the tweet
-    background: Literal["blur", "tweet"] = "blur"
+    background: Literal["blur", "white", "tweet"] = "blur"
     tweet_window_aspect: float = 0.8   # tweet card video window, width/height (shrunk to fit the card on screen)
 
     # settings that only change how a plan is drawn, not the analysis: excluded from the plan cache key
@@ -264,36 +267,34 @@ class ChannelCfg(_Strict):
 
 class StyleCfg(_Strict):
     """How a short is edited on top of the cut: the "viral" preset looks like the big edit channels
-    (action captions, zoom cuts, punch-ins, flashes, sound effects, an instant replay). All off = plain cut."""
+    (action captions, zoom cuts, punch-ins, soft cuts, an instant replay). All off = plain cut."""
     preset: str = "clean"
     action_captions: bool = False    # on-screen notes of what happens ("*TIPS $1,000*"), from the AI
     action_size: int = 84            # on a 1080x1920 canvas
     action_color: str = "#FF3B3B"
     action_y: float = 0.5            # bottom edge, fraction of the height (above the speech captions)
     action_s: float = 1.3            # how long one shows
-    zoom_cuts: bool = False          # alternate the zoom at every cut and every few seconds of a long shot
-    zoom_amount: float = 1.2
-    zoom_every_s: float = 2.0        # a shot longer than this gets a zoom change at a word gap
+    zoom_cuts: bool = False          # a slow zoom in and out through every scene (never a jump)
+    zoom_amount: float = 1.1
+    zoom_every_s: float = 5.0        # seconds from the widest to the closest
     punch_in: bool = False           # quick push-in on reactions and action moments
-    punch_amount: float = 1.32
-    flash: bool = False              # white flash on a change of beat (hook -> build-up -> payoff)
-    flash_s: float = 0.08
+    punch_amount: float = 1.18
+    blend_s: float = 0.0             # cuts to another scene melt together this long (0 = a hard cut)...
+    blend_pause_s: float = 0.0       # ...and cuts where only a pause was removed
     replay: bool = False             # slow-motion "instant replay" of the key moment at the end
     replay_speed: float = 0.5
     replay_max_s: float = 2.2        # source seconds replayed (at most)
     grade: bool = False              # punchier colours
     contrast: float = 1.08
     saturation: float = 1.18
-    sfx: bool = False                # whoosh on beat changes, hit on the key moment (assets/sfx)
-    sfx_volume: float = 0.55
     watermark: str = ""              # small channel handle on the video ("" = none)
     watermark_y: float = 0.69
 
 
 STYLE_PRESETS: dict[str, dict] = {
     "clean": {"preset": "clean"},
-    "viral": {"preset": "viral", "action_captions": True, "zoom_cuts": True, "punch_in": True, "flash": True,
-              "replay": True, "grade": True, "sfx": True},
+    "viral": {"preset": "viral", "action_captions": True, "zoom_cuts": True, "punch_in": True, "blend_s": 0.13,
+              "blend_pause_s": 0.07, "replay": True, "grade": True},
 }
 
 
@@ -404,10 +405,42 @@ SELECT_KEYS = ("min_clip_s", "max_clip_s", "max_clips")  # -> select (chosen whe
 # others an inset, a graphic or a split-screen moment would otherwise be mistaken for one
 VIDEO_TYPES: dict[str, str] = {
     "gameplay": "a gameplay / screen recording with the creator's facecam in a box",
+    "stream": "an IRL stream, vlog or challenge video with people on camera",
     "talking": "a vlog / challenge / entertainment video with people on camera",
     "podcast": "a podcast or interview: people talking at a table or on a call",
     "other": "",
 }
+
+
+class JobPlan(BaseModel):
+    """What the user chose for this project (layout.json): the kind of video, which scripts, who writes them."""
+    video_type: str = "stream"
+    formats: list[str] = []             # moment / story / ranking; [] = a project from before scripts
+    ranking_length: Literal["short", "long"] = "short"
+    writer: Literal["auto", "claude"] = "auto"
+    take: int = 0                       # counts "Make again" with unchanged choices
+
+
+def job_plan(job_dir: Path) -> JobPlan:
+    d = load_job_options(job_dir)
+    vt = str(d.get("video_type") or "")
+    return JobPlan(video_type=vt if vt in ("gameplay", "podcast") else "stream",
+                   formats=[f for f in ("moment", "story", "ranking") if f in (d.get("formats") or [])],
+                   ranking_length="long" if d.get("ranking_length") == "long" else "short",
+                   writer="claude" if d.get("writer") == "claude" else "auto", take=int(d.get("take") or 0))
+
+
+# how each kind of video is framed and edited when its scripts come from script.py
+TYPE_SETTINGS: dict[str, dict] = {
+    "stream": {"reframe": {"screen_layout": "track", "two_person": "off", "fit_fraction": 0.9}},
+    "gameplay": {"reframe": {"screen_layout": "split", "split_cam_min": 0.36, "split_cam_max": 0.44}},
+    "podcast": {"reframe": {"screen_layout": "track", "two_person": "stack"}},
+}
+# one look for every script: no invented action notes, no replay; movement only where the story jumps
+SCRIPT_STYLE: dict = {"preset": "script", "action_captions": False, "replay": False, "zoom_cuts": True,
+                      "zoom_amount": 1.07, "zoom_every_s": 5.0, "punch_in": True, "punch_amount": 1.14,
+                      "blend_s": 0.13, "blend_pause_s": 0.07,
+                      "grade": True, "contrast": 1.04, "saturation": 1.1}
 
 
 def load_job_options(job_dir: Path) -> dict:
@@ -430,10 +463,16 @@ def with_job_channel(cfg: Config, job_dir: Path) -> Config:
     Idempotent; unchanged for a project without a channel (made before channels existed)."""
     from .channels import channel_overrides, get_channel
 
-    ch = get_channel(str(load_job_options(job_dir).get("channel") or ""))
-    if ch is None or cfg.channel.id == ch.id:
+    plan = job_plan(job_dir)
+    if plan.formats and cfg.style.preset == "script":
         return cfg
-    return Config.model_validate(merge(cfg.model_dump(mode="json"), channel_overrides(ch)))
+    ch = get_channel(str(load_job_options(job_dir).get("channel") or ""))
+    over = channel_overrides(ch) if ch is not None and cfg.channel.id != ch.id else {}
+    if plan.formats:
+        mark = (over.get("style") or {}).get("watermark", "")
+        over = merge(over, TYPE_SETTINGS[plan.video_type])
+        over["style"] = {**SCRIPT_STYLE, "watermark": mark}
+    return Config.model_validate(merge(cfg.model_dump(mode="json"), over)) if over else cfg
 
 
 def with_job_layout(cfg: Config, job_dir: Path) -> Config:

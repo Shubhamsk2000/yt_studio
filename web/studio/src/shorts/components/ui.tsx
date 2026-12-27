@@ -5,14 +5,15 @@ export { Button, Card, CardHeader, ProgressBar } from "@kit/ui";
 
 const STATUS_STYLE: Record<Job["status"], { dot: string; text: string; label: string }> = {
   queued: { dot: "bg-faint", text: "text-muted", label: "Queued" },
-  running: { dot: "bg-accent animate-pulse", text: "text-accent", label: "Processing" },
+  running: { dot: "bg-accent animate-pulse", text: "text-accent", label: "Working" },
+  waiting: { dot: "bg-warn", text: "text-warn", label: "Waiting for Claude" },
   done: { dot: "bg-ok", text: "text-ok", label: "Ready" },
   failed: { dot: "bg-err", text: "text-err", label: "Failed" },
   interrupted: { dot: "bg-warn", text: "text-warn", label: "Paused" },
 };
 
 export function StatusBadge({ job }: { job: Job }) {
-  const s = STATUS_STYLE[job.status];
+  const s = STATUS_STYLE[job.status] ?? STATUS_STYLE.queued;
   const stage = currentStage(job);
   const pct = Math.floor(overallProgress(job) * 100);
   const label = job.stopping

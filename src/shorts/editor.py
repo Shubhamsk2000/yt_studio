@@ -63,7 +63,7 @@ def view(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config) -> dict:
     shots = auto.shots if auto else framing.base_plan(meta, c).shots
     keep, flash = pacing.load_edits(job_dir, c)
     fr = framing.load(job_dir, c)
-    rc = cfg.reframe
+    rc = framing.with_background(cfg.reframe, fr)
     return {
         "fps": meta.fps,
         "n_frames": n,
@@ -87,7 +87,9 @@ def view(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config) -> dict:
         },
         "hook": {
             "enabled": cfg.hook.enabled and rc.background != "tweet", "auto": cfg.hook.auto,
-            "text": captions.hook_text(c), "position": cfg.hook.position, "y": c.hook_y,
+            "text": f"{captions.hook_text(c)} {captions.hook_emoji(c)}".strip(),
+            "position": (captions.clear_hook_y(auto, cfg, c, keep, pacing.load_keep_h(job_dir, c)) if c.hook_y is None
+                         else None) or cfg.hook.position, "y": c.hook_y,
             "duration_s": cfg.hook.duration_s,
             "size": cfg.hook.size, "max_chars_per_line": cfg.hook.max_chars_per_line,
         },
@@ -213,10 +215,10 @@ def apply_trim(job_dir: Path, meta: VideoMeta, old: Clip, new: Clip) -> int:
 
 def save_keys(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config, keys: list[framing.Key],
               keep_cam: bool = True, cam: framing.CamBox | None = None,
-              split: framing.SplitSize | None = None) -> framing.Framing:
+              split: framing.SplitSize | None = None, background: str = "blur") -> framing.Framing:
     cfg = with_job_layout(cfg, job_dir)
     auto = framing.analysis(job_dir, c, cfg)
     fr = framing.Framing(keys=framing.clean(keys, n_frames(auto, meta, c), meta.width, meta.height),
-                         keep_cam=keep_cam, cam=framing.clean_cam(cam), split=framing.clean_split(split))
+                         keep_cam=keep_cam, cam=framing.clean_cam(cam), split=framing.clean_split(split), background=background)
     framing.save(job_dir, c, fr)
     return fr

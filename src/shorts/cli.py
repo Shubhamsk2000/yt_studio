@@ -156,7 +156,11 @@ def make(source: str, config: Path = ConfigOpt,
     if focus.strip():
         job = _guard(lambda: download.resolve_job(source, cfg))
         select.save_focus(job.dir, focus, "only" if only else "prefer")
-    job_dir = _guard(lambda: pipeline.run(source, cfg, ConsoleHooks(), job=job))
+    try:
+        job_dir = _guard(lambda: pipeline.run(source, cfg, ConsoleHooks(), job=job))
+    except pipeline.WaitingForClaude as e:
+        console.print(f"[yellow]{e}[/] · in Claude Code run: /make-shorts <project id>")
+        return
     console.print(f"[bold green]done[/] → {job_dir}")
 
 

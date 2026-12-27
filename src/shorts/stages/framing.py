@@ -22,6 +22,7 @@ the corner cam), so it always fills it. Applies to every facecam shot the layout
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -63,10 +64,11 @@ class Framing(BaseModel):
     keep_cam: bool = True  # facecam shots: the keys set only the gameplay window, the cam stays
     cam: CamBox | None = None  # facecam frame set in the editor (None = the automatic cam crop)
     split: SplitSize | None = None  # window sizes of the cam-on-top layout (None = the automatic layout)
+    background: Literal["blur", "white"] = "blur"  # what is around a picture that doesn't fill the screen
 
     @property
     def empty(self) -> bool:
-        return not self.keys and self.cam is None and self.split is None
+        return not self.keys and self.cam is None and self.split is None and self.background == "blur"
 
 
 def framing_path(job_dir: Path, clip: Clip) -> Path:
@@ -82,6 +84,13 @@ def load(job_dir: Path, clip: Clip) -> Framing | None:
     except Exception:  # noqa: BLE001  (a broken file = automatic framing)
         return None
     return None if fr.empty else fr
+
+
+def with_background(rc, fr: Framing | None):
+    """The project's reframe settings with this clip's own background."""
+    if fr is None or fr.background == "blur" or rc.background == "tweet":
+        return rc
+    return rc.model_copy(update={"background": fr.background})
 
 
 def save(job_dir: Path, clip: Clip, fr: Framing) -> None:

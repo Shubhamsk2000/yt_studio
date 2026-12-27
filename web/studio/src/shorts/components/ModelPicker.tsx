@@ -19,8 +19,8 @@ function split(model: string) {
 
 type Item = { key: string; provider: string | null; model: string | null; disabled: boolean };
 
-/** Which AI picks shorts moments. Saved on the server (configs/llm.local.yaml), used by the next pick / re-pick. */
-export function ModelPicker({ className, up = false, center = false }: { className?: string; up?: boolean; center?: boolean }) {
+/** Which free AI writes the scripts. Saved on the server (configs/llm.local.yaml), used by the next pick / re-pick. */
+export function ModelPicker({ className }: { className?: string }) {
   const [data, setData] = useState<AiModels | null>(null);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -124,9 +124,9 @@ export function ModelPicker({ className, up = false, center = false }: { classNa
 
   let i = 0;
   return (
-    <div ref={root} className={cx("relative inline-flex items-center gap-2 text-xs", className)} onKeyDown={onKey}>
-      <span className="inline-flex items-center gap-1.5 text-muted">
-        <Bot className="size-3.5 text-faint" /> AI model
+    <div ref={root} className={cx("relative inline-flex max-w-full items-center gap-2 text-xs", className)} onKeyDown={onKey}>
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted">
+        <Bot className="size-3.5 text-faint" /> Free AI model
       </span>
       <button
         type="button"
@@ -135,7 +135,7 @@ export function ModelPicker({ className, up = false, center = false }: { classNa
         disabled={saving}
         onClick={() => (open ? setOpen(false) : openAt())}
         className={cx(
-          "inline-flex max-w-[15rem] items-center gap-1.5 rounded-lg border bg-surface px-2.5 py-1 text-fg shadow-card transition",
+          "inline-flex min-w-0 max-w-[15rem] items-center gap-1.5 rounded-lg border bg-surface px-2.5 py-1 text-fg shadow-card transition",
           "hover:border-line-strong focus-visible:border-accent/60 focus-visible:outline-none disabled:opacity-60",
           open ? "border-accent/60" : "border-line",
         )}
@@ -155,9 +155,8 @@ export function ModelPicker({ className, up = false, center = false }: { classNa
           ref={list}
           role="listbox"
           className={cx(
-            "absolute z-50 max-h-80 w-[19rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-line-strong bg-surface p-1.5 text-left shadow-card",
-            up ? "bottom-full mb-2" : "top-full mt-2",
-            center ? "left-1/2 -translate-x-1/2" : "right-0",
+            "absolute z-50 max-h-80 w-[19rem] max-w-[calc(100vw-4.5rem)] overflow-y-auto rounded-xl border border-line-strong bg-surface p-1.5 text-left shadow-card",
+            "top-full left-0 mt-2",
           )}
         >
           {row(items[i], i++, "Default", <>from configs/llm.yaml{active && !data.picked ? ` · ${split(active).name}` : ""}</>)}

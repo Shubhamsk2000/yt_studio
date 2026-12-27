@@ -1,9 +1,9 @@
 import { CircleAlert, Film, Layers } from "lucide-react";
 import { cx } from "../lib";
 import { isActive, jobHref, overallProgress, thumbnailUrl, type Job } from "../api";
-import { fmtDuration, fmtTime, Link, timeAgo } from "../lib";
+import { fmtTime, Link, timeAgo } from "../lib";
 import { StatusBadge } from "./ui";
-import { ChannelAvatar } from "./channel";
+import { typeLabel } from "../plan";
 
 export function JobCard({ job, channelName }: { job: Job; channelName?: string }) {
   const thumb = thumbnailUrl(job);
@@ -47,19 +47,11 @@ export function JobCard({ job, channelName }: { job: Job; channelName?: string }
               <Layers className="size-3" /> Compilation
             </span>
           )}
-          {job.channel && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-surface-2 py-px pr-2 pl-px text-[11px] font-medium text-muted">
-              <ChannelAvatar id={job.channel} name={channelName ?? job.channel} size="sm" className="size-4 text-[7px] ring-0" />
-              {channelName ?? job.channel}
-            </span>
-          )}
+          {job.kind !== "compilation" && <span>{typeLabel(job.video_type)}</span>}
+          {channelName && <span>{channelName}</span>}
           <span>{timeAgo(job.created_at)}</span>
-          {s.clips > 0 && (
-            <span className="font-mono text-[11px]" title={`${s.approved} approved · ${s.rejected} rejected · ${toReview} to review · ${s.exported} exported in HD · ${fmtDuration(s.clip_seconds)} total`}>
-              <span className="text-ok">{s.approved}✓</span>
-              {toReview > 0 && <span className="text-warn"> · {toReview} to review</span>}
-              {s.exported > 0 && <span> · {s.exported} HD</span>}
-            </span>
+          {s.clips > 0 && !running && job.status !== "waiting" && (
+            <span>{toReview > 0 ? `${toReview} to review` : `${s.approved} approved`}</span>
           )}
         </div>
         {job.status === "failed" && job.error && (

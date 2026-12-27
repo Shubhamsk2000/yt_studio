@@ -72,10 +72,6 @@ def run_checks(cfg: Config) -> list[Check]:
     checks.append(Check("Channels", not broken,
                         (", ".join(c.name for c in chans) or "none: add one on the Channels page")
                         + (f" · can't read {', '.join(broken)}" if broken else ""), required=False))
-    from common.paths import PROJECT_ROOT
-    sfx = [n for n in ("whoosh", "hit", "pop") if not (PROJECT_ROOT / "assets" / "sfx" / f"{n}.wav").exists()]
-    checks.append(Check("Sound effects", not sfx, "assets/sfx" if not sfx else
-                        f"missing {', '.join(sfx)}: python scripts/make_sfx.py", required=False))
     return checks
 
 

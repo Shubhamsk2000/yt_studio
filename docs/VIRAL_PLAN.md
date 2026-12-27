@@ -97,7 +97,7 @@ makes 80% of the short and a 5–10 minute human pass per short, not a button th
 - Beat effects: punch-in zoom on reactions, slow-motion replay of the key moment, colour or black-and-white flash,
   whip/zoom transition with motion blur, a stronger contrast grade.
 - Layouts: full-screen 9:16 by default (no blurred band), split-screen reaction (face on top, event below).
-- Sound: royalty-free music bed by emotion, ducked under speech; SFX library (whoosh, boom, riser, record scratch)
+- Sound: royalty-free music bed by emotion, ducked under speech (added in YouTube when uploading; no generated sound effects)
   on cuts and beats; loudness around −10 LUFS like the top channels.
 - Pace target, checked automatically on every export: a shot at most every 2.5 s, first change before 2 s,
   no shot longer than 5 s unless it's the payoff.
@@ -132,7 +132,7 @@ pass/fail check before export. Same engine, licensed footage, paid per view.
 |---|---|---|
 | 0 | Pilot: 5 condensed-story Shorts from one Speed video, made with the new style by a script, posted and compared | Small |
 | 1 | Visual track + condensed story mode | Medium–large |
-| 2 | Edit style pack (action captions, beat effects, full-screen default, music/SFX) + pace check | Medium |
+| 2 | Edit style pack (action captions, beat effects, full-screen default, no added sound) + pace check | Medium |
 | 3 | Titles and packaging in the editor pass | Small |
 | 4 | Moment archive + compilation mode (themes, rankings) | Medium |
 | 5 | Analytics feedback loop | Medium |
@@ -143,7 +143,7 @@ The pilot comes first so we learn from real views before building everything.
 ## Status (6 December 2026)
 
 Built: channel profiles (`configs/channels/`), story mode (incidents → condensed stories → a video model watches
-each cut), the viral style (action notes, zoom cuts, punch-ins, flashes, sound effects, instant replay, grade,
+each cut), the viral style (action notes, zoom cuts, punch-ins, flashes, instant replay, grade,
 watermark) and a channel picker / filter in Studio. Measured on the first pilot renders (5 MrBeast stories):
 1.7–2.1 s per shot and about −11 LUFS, the same as deagzzzshorts and infis_editz (yours were 7.8 s).
 Next: post the pilot, read the numbers after 48 hours, then moment archive + compilations and the analytics loop.

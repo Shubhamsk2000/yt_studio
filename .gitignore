@@ -60,4 +60,3 @@ configs/*.local.yaml
 
 # --- Personal planning notes (kept local) ---
 YOUTUBE_CHANNEL_IDEAS.md
-!assets/sfx/*.wav

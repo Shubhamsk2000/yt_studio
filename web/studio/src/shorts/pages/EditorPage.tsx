@@ -4,7 +4,7 @@ import {
   RotateCcw, ScanFace, SkipBack, SkipForward, Undo2, X,
 } from "lucide-react";
 import { useConfirm, useToast, ErrorBoundary } from "@kit/feedback";
-import { api, editorHref, jobHref, type CamBox, type EditorData, type FrameKey, type Review, type SplitSize } from "../api";
+import { api, editorHref, jobHref, type CamBox, type ClipBackground, type EditorData, type FrameKey, type Review, type SplitSize } from "../api";
 import { Button, Card, CardHeader, Input, Segmented, Toggle } from "@kit/ui";
 import { cx, errorText, Link, navigate, useStored, usePoll } from "../lib";
 import {
@@ -17,7 +17,14 @@ import { Timeline } from "../editor/Timeline";
 import { TrimPanel } from "../editor/TrimPanel";
 
 /** What the editor changes: the window keys, the facecam frame and the layout sizes (undone together). */
-type Edit = { keys: FrameKey[]; cam: CamBox | null; split: SplitSize | null };
+type Edit = { keys: FrameKey[]; cam: CamBox | null; split: SplitSize | null; background: ClipBackground };
+
+const BACKGROUNDS: { value: ClipBackground; label: string; hint: string }[] = [
+  { value: "blur", label: "Blur", hint: "A blurred copy of the video above and below the picture" },
+  { value: "white", label: "White", hint: "Plain white above and below the picture" },
+];
+const editOf = (d: EditorData): Edit =>
+  ({ keys: d.keys, cam: d.cam ?? null, split: d.split ?? null, background: d.layout.background === "white" ? "white" : "blur" });
 type Hist = { past: Edit[]; present: Edit; future: Edit[] };
 type Act =
   | { type: "init"; edit: Edit }
@@ -82,11 +89,12 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
   const toast = useToast();
   const confirm = useConfirm();
   const video = useRef<HTMLVideoElement>(null);
-  const [h, dispatch] = useReducer(hist, { past: [], present: { keys: d.keys, cam: d.cam ?? null, split: d.split ?? null }, future: [] });
-  const [saved, setSaved] = useState(() => JSON.stringify({ keys: d.keys, cam: d.cam ?? null, split: d.split ?? null }));
+  const [h, dispatch] = useReducer(hist, { past: [], present: editOf(d), future: [] });
+  const [saved, setSaved] = useState(() => JSON.stringify(editOf(d)));
   const keys = h.present.keys;
   const camBox = h.present.cam;
   const sizes = h.present.split;
+  const background = h.present.background;
   const stacked = d.layout.screen_layout === "split" && d.shots.some((s) => s.cam_view && !s.cam_view.pip);
   const [keepCam, setKeepCam] = useState(d.keep_cam !== false);
   const [savedCam, setSavedCam] = useState(d.keep_cam !== false);
@@ -247,8 +255,8 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
     if (saving) return;
     setSaving(true);
     try {
-      const res = await api.setFraming(jobId, d.clip.id, keys, keepCam, camBox, sizes);
-      const edit = { keys: res.keys, cam: res.cam ?? null, split: res.split ?? null };
+      const res = await api.setFraming(jobId, d.clip.id, keys, keepCam, camBox, sizes, background);
+      const edit: Edit = { keys: res.keys, cam: res.cam ?? null, split: res.split ?? null, background: res.background ?? "blur" };
       dispatch({ type: "init", edit });
       setSaved(JSON.stringify(edit));
       setKeepCam(res.keep_cam);
@@ -361,10 +369,10 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
     for (const s of d.faces) if (Math.abs(s.f - f) < Math.abs(best.f - f)) best = s;
     return Math.abs(best.f - f) <= fps ? best.faces : null;
   }, [showFaces, d.faces, f, fps]);
-  const autoShape = shot.mode === "fit" ? "whole frame" : shot.mode === "split" ? "facecam layout" : "9:16";
+  const autoShape = shot.mode === "fit" ? "whole frame" : shot.mode === "duo" ? "two people stacked" : shot.mode === "split" ? "facecam layout" : "9:16";
   const fromAutoCam = win.kind === "split" && !win.manual; // its window shape is the layout's, not a preset
   const shapeLabel = win.kind === "split"
-    ? (win.manual ? `facecam + ${aspectLabel(win.a, d)} gameplay` : "facecam layout")
+    ? (win.manual ? `facecam + ${aspectLabel(win.a, d)} gameplay` : win.duo ? "two people stacked" : "facecam layout")
     : aspectLabel(win.a, d);
 
   return (
@@ -395,7 +403,7 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
         <div className="flex shrink-0 items-center gap-2">
           <Button variant="ghost" onClick={() => dispatch({ type: "undo" })} disabled={!h.past.length} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="size-4" /></Button>
           <Button variant="ghost" onClick={() => dispatch({ type: "redo" })} disabled={!h.future.length} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Redo2 className="size-4" /></Button>
-          <Button variant="outline" disabled={!keys.length && !camBox && !sizes} onClick={() => dispatch({ type: "commit", edit: { keys: [], cam: null, split: null } })}
+          <Button variant="outline" disabled={!keys.length && !camBox && !sizes && background === "blur"} onClick={() => dispatch({ type: "commit", edit: { keys: [], cam: null, split: null, background: "blur" } })}
             title="Remove every keyframe, the facecam frame and the layout sizes: back to the automatic framing">
             <RotateCcw className="size-4" /> <span className="hidden sm:inline">All auto</span>
           </Button>
@@ -490,7 +498,8 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
                   )}
                 </div>
               )}
-              <div>
+              <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+              <div className="min-w-0 max-w-xl">
                 <p className="mb-2 text-xs font-medium text-muted">
                   Window shape <span className="font-normal">· now {shapeLabel}{!win.manual && ` (auto: ${autoShape})`}</span>
                 </p>
@@ -510,8 +519,19 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
                 </div>
                 <p className="mt-2 text-xs text-faint">
                   {sizedCam ? "In this shot the gameplay window's shape comes from Layout sizes above; drag it on the video to move what it shows. " : ""}
-                  Wider than 9:16 shows more of the frame: it fills the short's width over a blurred copy of the video. Drag the window's edges for any shape.
+                  Wider than 9:16 shows more of the frame: it fills the short's width and sits in the middle of the screen. Drag the window's edges for any shape.
                 </p>
+              </div>
+
+              {d.layout.background !== "tweet" && (
+                <div>
+                  <p className="mb-2 text-xs font-medium text-muted">
+                    Background <span className="font-normal">· whole clip, seen where the picture doesn't fill the screen</span>
+                  </p>
+                  <Segmented<ClipBackground> label="Background" value={background} options={BACKGROUNDS}
+                    onChange={(v) => dispatch({ type: "commit", edit: { background: v } })} />
+                </div>
+              )}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -586,6 +606,7 @@ function Editor({ jobId, d, reload, setData }: { jobId: string; d: EditorData; r
               {tab === "live" ? (
                 <Preview
                   draw={(ctx) => drawFrame(ctx, video.current, d, win, t, {
+                    background,
                     safe, hookText: previewText, showHook: hookShown, hookY: hookY ?? d.hook.position, hookAlways: placing,
                     captions: showCaps,
                   })}

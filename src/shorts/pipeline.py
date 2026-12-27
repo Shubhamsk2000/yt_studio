@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
+from .config import Config, job_plan
 from .models import VideoMeta, load_json
 from common.progress import Hooks
 from .stages import captions, compile, download, reframe, render, select, sources, transcribe
@@ -45,6 +45,10 @@ def stages_for(kind: str) -> list[StageDef]:
     return COMPILATION_STAGES if kind == "compilation" else STAGES
 
 
+class WaitingForClaude(Exception):
+    """The scenes are listed; Claude Code writes the scripts (the /make-shorts skill), then the job goes on."""
+
+
 def run(source: str, cfg: Config, hooks: Hooks, job: download.JobRef | None = None) -> Path:
     job = job or download.resolve_job(source, cfg)
     with job_lock(job.dir):
@@ -57,7 +61,13 @@ def run(source: str, cfg: Config, hooks: Hooks, job: download.JobRef | None = No
         hooks.stage_done("transcribe", summary)
 
         hooks.stage_start("select")
-        _, summary = select.run(job_dir, meta, cfg, report=hooks.reporter("select"))
+        if job_plan(job_dir).formats:
+            from .stages import script
+            sel, summary = script.run(job_dir, meta, cfg, report=hooks.reporter("select"))
+            if sel is None:
+                raise WaitingForClaude(summary)
+        else:
+            _, summary = select.run(job_dir, meta, cfg, report=hooks.reporter("select"))
         hooks.stage_done("select", summary)
 
         hooks.stage_start("sources")
@@ -74,6 +84,9 @@ def run(source: str, cfg: Config, hooks: Hooks, job: download.JobRef | None = No
 
         hooks.stage_start("render")
         summary = render.run(job_dir, meta, cfg, report=hooks.reporter("render"))
+        if job_plan(job_dir).formats:
+            from .stages import qa
+            summary += " · " + qa.run(job_dir, cfg, report=hooks.reporter("render"))
         hooks.stage_done("render", summary)
     return job_dir
 

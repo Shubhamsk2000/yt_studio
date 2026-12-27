@@ -11,6 +11,8 @@ Each shot then gets ONE mode, so the framing never flickers mid-shot:
   SPLIT   a facecam box over gameplay / a screen (found as a rectangle whose border edges stay put while
           the content moves). Drawn per reframe.screen_layout: "pip" = the gameplay fills the frame and the
           cam sits in a top corner; "split" = cam panel on top, the screen underneath
+  DUO     two people who don't fit one 9:16 window, or a side-by-side split screen (reframe.two_person:
+          "stack") -> two equal panels, the left person on top, each a locked crop on the head and shoulders
 At a cut the crop jumps (that's what a cut looks like); within a shot it is locked when the
 subject barely moves, otherwise smoothed and speed-limited.
 """
@@ -36,7 +38,7 @@ from .mix import join_frames
 from .select import OUT as SELECTION
 
 REFRAME_DIR = "reframe"
-VERSION = 7
+VERSION = 9
 MODEL = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 MODEL_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
              "face_detection_yunet/face_detection_yunet_2023mar.onnx")
@@ -123,13 +125,13 @@ def run(job_dir: Path, meta: VideoMeta, cfg: Config, *, report: Reporter | None 
                 save_json(plan, plan_path(job_dir, c))
             todo = todo or retry
 
-    counts = {"track": 0, "fit": 0, "center": 0, "split": 0}
+    counts = {"track": 0, "fit": 0, "center": 0, "split": 0, "duo": 0}
     for c in sel.clips:
         for s in load_json(ReframePlan, plan_path(job_dir, c)).shots:
-            counts[s.mode] += 1
+            counts[s.mode] = counts.get(s.mode, 0) + 1
     n = sum(counts.values())
     split = (f", {counts['split']} facecam {'corner cam' if rc.screen_layout == 'pip' else 'split'}"
-             if counts["split"] else "")
+             if counts["split"] else "") + (f", {counts['duo']} two-person" if counts["duo"] else "")
     with_text = sum(1 for c in sel.clips if any(t.boxes for t in load_json(ReframePlan, plan_path(job_dir, c)).texts))
     text = f" · on-screen text in {with_text} clip{'s' * (with_text != 1)}" if with_text else ""
     return (f"{len(sel.clips)} clips · {n} shots: {counts['track']} tracked, {counts['fit']} fit, "
@@ -228,6 +230,10 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
     texts: list[TextSample] = []
     edges: list[tuple[int, np.ndarray]] = []  # (frame, packed edge map) per sample: finds facecam borders
     prev_small = prev_gray = None
+    stack = rc.two_person == "stack"
+    scores: list[float] = []                  # change score of every frame since the last cut
+    looks: dict[int, list] = {}               # shot start -> [sum of its thumbnails, how many]
+    seam_sums: dict[int, SeamSum] = {}        # shot start -> steady vertical edges near the middle
     joins = join_frames(clip, meta.fps)
     i = 0
     try:
@@ -241,20 +247,27 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
             is_cut = False
             if prev_small is not None:
-                is_cut = cut_score(small, prev_small, gray, prev_gray) > rc.cut_threshold
-            if i in joins and i > cuts[-1]:
+                score = cut_score(small, prev_small, gray, prev_gray)
+                is_cut = is_camera_cut(score, scores, rc.cut_threshold)
+                scores.append(score)
+            if (i in joins and i > cuts[-1]) or (is_cut and i - cuts[-1] >= 2):  # ignore 1-frame flashes
                 cuts.append(i)
-            elif is_cut and i - cuts[-1] >= 2:  # ignore 1-frame flashes
-                cuts.append(i)
+                scores.clear()
             if i % step == 0 or i == cuts[-1]:
                 _, faces = det.detect(frame)
                 if rc.screen_layout != "track":
                     edges.append((i, np.packbits(cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 40, 120) > 0)))
                 samples.append(FaceSample(f=i, faces=[
                     [round(float((f[0] + f[2] / 2) / w), 4), round(float((f[1] + f[3] / 2) / h), 4),
-                     round(float(f[2] / w), 4), round(float(f[3] / h), 4), round(float(f[-1]), 3)]
+                     round(float(f[2] / w), 4), round(float(f[3] / h), 4), round(float(f[-1]), 3),
+                     round(float((f[8] - f[0]) / max(1.0, f[2]) - 0.5), 2)]  # nose, off the box's middle: a turned head
                     for f in (faces if faces is not None else [])
                 ]))
+                if stack:
+                    look = looks.setdefault(cuts[-1], [np.zeros(small.shape, np.float32), 0])
+                    look[0] += small
+                    look[1] += 1
+                    seam_sums.setdefault(cuts[-1], SeamSum()).add(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
             if text_det is not None and i % text_step == 0:
                 texts.append(TextSample(f=i, boxes=detect_text(text_det, frame)))
             prev_small, prev_gray = small, gray
@@ -271,7 +284,11 @@ def analyze(src: Path, clip: Clip, meta: VideoMeta, rc: ReframeCfg, det, on_prog
     cams: dict[int, list[list[float]]] = {}
     if edges:
         cuts, cams = detect_cams(edges, (h, w), samples, cuts, overlays, rc, cam_hints)
-    shots = plan_shots(cuts, i, samples, meta.fps, crop_width(meta.width, meta.height), rc, overlays, cams)
+    at = lambda c: max((k for k in looks if k <= c), default=None)  # noqa: E731  (detect_cams can add cuts)
+    shots = plan_shots(cuts, i, samples, meta.fps, crop_width(meta.width, meta.height), rc, overlays, cams,
+                       seams=[seam_sums[at(c)].find() if at(c) is not None else None for c in cuts] if stack else None,
+                       looks=[looks[at(c)][0] / looks[at(c)][1] if at(c) is not None else None for c in cuts]
+                       if stack else None)
     return ReframePlan(key=plan_key(clip, rc), fps=meta.fps, n_frames=i, src_w=meta.width, src_h=meta.height,
                        shots=shots, samples=samples, overlays=overlays, texts=texts, cam_hints=cam_hints or [])
 
@@ -320,6 +337,8 @@ def visible_text_boxes(plan: ReframePlan, fi: int, rc: ReframeCfg) -> list[tuple
         return []
     shot = plan.shot_at(fi)
     out = []
+    if shot.mode == "duo":
+        return []  # the caption sits on the line between the panels
     if shot.mode == "split":
         if rc.screen_layout != "pip" or not shot.cams:
             return []  # cam panel + screen layout: not handled
@@ -371,6 +390,23 @@ def cut_score(small: np.ndarray, prev_small: np.ndarray, gray: np.ndarray, prev_
     corr = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-6))
     return diff + 0.1 * (1 - corr)
 
+
+def is_camera_cut(score: float, since_cut: list[float], threshold: float) -> bool:
+    """Is a frame with this change score the first of a new shot? since_cut: the scores of the shot so far.
+
+    Between two cameras in a dark studio little changes in absolute terms (Raj Shamani podcast: cuts score
+    0.10-0.22), but it is a lone spike: 10-200x the frames before it, where motion builds up over several."""
+    if score > threshold:
+        return True
+    recent = since_cut[-CUT_HISTORY:]
+    return len(recent) >= 3 and score > SPIKE_MIN and score > SPIKE_RATIO * max(0.01, *recent)
+
+
+CUT_HISTORY = 8          # frames a dark-scene cut must stand out from
+SPIKE_MIN = 0.06
+SPIKE_RATIO = 6.0
+
+
 def find_overlays(samples: list[FaceSample], cuts: list[int], tol: float = 0.012) -> list[list[float]]:
     """Faces on on-screen graphics (e.g. a scoreboard with headshots): pixel-static across camera cuts.
 
@@ -402,6 +438,26 @@ def find_overlays(samples: list[FaceSample], cuts: list[int], tol: float = 0.012
 def _is_overlay(f: list[float], overlays: list[list[float]], tol: float = 0.015) -> bool:
     return any(abs(f[0] - o[0]) < tol and abs(f[1] - o[1]) < tol and abs(f[2] - o[2]) < tol for o in overlays)
 
+def head_shift(f: list[float]) -> float:
+    """How far the middle of the head is from the middle of the face box (fraction of the frame width): on a
+    turned head the box covers the face, and the hair and the ear are on the side away from the nose."""
+    return float(np.clip(-HEAD_TURN * f[5], -0.2, 0.2)) * f[2] if len(f) > 5 else 0.0
+
+
+HEAD_TURN = 0.5
+
+
+def window_bounds(faces: list[list[float]], x: float, crop_w: float, rc: ReframeCfg,
+                  overlays: list[list[float]] | None = None) -> tuple[float, float] | None:
+    """Range of crop centres that keep the biggest face whole, with a little air (None: the crop is on others)."""
+    faces = [f for f in faces if f[3] >= rc.min_face_h and not _is_overlay(f, overlays or [])]
+    f = max(faces, key=lambda f: f[2] * f[3], default=None)
+    if f is None or abs(f[0] - x) > crop_w / 2:
+        return None
+    lo, hi = f[0] + 0.6 * f[2] - crop_w / 2, f[0] - 0.6 * f[2] + crop_w / 2
+    return (lo, hi) if lo <= hi else (f[0], f[0])
+
+
 def classify(faces: list[list[float]], crop_w: float, rc: ReframeCfg,
              overlays: list[list[float]] | None = None) -> tuple[str, float | None]:
     """One sample -> ("track", x) | ("fit", None) | ("none", None)."""
@@ -422,13 +478,20 @@ def classify(faces: list[list[float]], crop_w: float, rc: ReframeCfg,
 
 def plan_shots(cuts: list[int], n_frames: int, samples: list[FaceSample], fps: float, crop_w: float,
                rc: ReframeCfg, overlays: list[list[float]] | None = None,
-               cams: dict[int, list[list[float]]] | None = None) -> list[Shot]:
+               cams: dict[int, list[list[float]]] | None = None, seams: list[float | None] | None = None,
+               looks: list[np.ndarray | None] | None = None) -> list[Shot]:
+    """One mode per shot. seams / looks (one per shot): the split-screen seam and the mean thumbnail, used for
+    the two-person layout (rc.two_person "stack")."""
     bounds = list(zip(cuts, cuts[1:] + [n_frames]))
     shots: list[Shot] = []
+    duos = plan_duos(bounds, samples, fps, crop_w, rc, overlays, seams, looks) if rc.two_person == "stack" else {}
     for k, (a, b) in enumerate(bounds):
         ss = [s for s in samples if a <= s.f < b]
         if cams and cams.get(k):
             shots.append(split_shot(a, b, cams[k], ss))
+            continue
+        if k in duos:
+            shots.append(duos[k])
             continue
         kinds = [(s.f, *classify(s.faces, crop_w, rc, overlays)) for s in ss]
         n = max(1, len(kinds))
@@ -440,20 +503,40 @@ def plan_shots(cuts: list[int], n_frames: int, samples: list[FaceSample], fps: f
         elif n_fit / n >= rc.fit_fraction or not track:
             shots.append(Shot(start=a, end=b, mode="fit", why="faces spread wider than 9:16"))
         else:
-            xs = crop_path([f - a for f, _ in track], [x for _, x in track], b - a, fps, crop_w, rc)
+            xs = track_path(ss, track, a, b, fps, crop_w, rc, overlays)
             static = len(set(xs)) == 1
             shots.append(Shot(start=a, end=b, mode="track", x=xs,
                               why="subject locked" if static else "following subject"))
     return shots
 
 
-def crop_path(frames: list[int], xs: list[float], n: int, fps: float, crop_w: float, rc: ReframeCfg) -> list[float]:
-    """Per-frame crop centre for one shot: locked if the subject barely moves, else smoothed + speed-limited."""
+def track_path(ss: list[FaceSample], track: list[tuple[int, float]], a: int, b: int, fps: float, crop_w: float,
+               rc: ReframeCfg, overlays: list[list[float]] | None = None) -> list[float]:
+    """Crop path of a TRACK shot: follows its samples' targets, moved over for a head that is turned most of the
+    time, and never cuts into the biggest face."""
+    by_f = {s.f: s.faces for s in ss}
+    turned = [head_shift(f) for t, x in track for f in by_f.get(t, []) if abs(f[0] - x) < 1e-6]  # one face followed
+    shift = float(np.median(turned)) if len(turned) > len(track) / 2 else 0.0
+    bounds = []
+    for t, x in track:
+        if (lh := window_bounds(by_f.get(t, []), x, crop_w, rc, overlays)) is not None:
+            bounds.append((t - a, *lh))
+    return crop_path([f - a for f, _ in track], [x + shift for _, x in track], b - a, fps, crop_w, rc, bounds)
+
+
+def crop_path(frames: list[int], xs: list[float], n: int, fps: float, crop_w: float, rc: ReframeCfg,
+              bounds: list[tuple[int, float, float]] | None = None) -> list[float]:
+    """Per-frame crop centre for one shot: locked if the subject barely moves, else smoothed + speed-limited.
+    bounds: (frame, lowest, highest centre) that keep the face whole; the smoothing may not leave them."""
     lo = math.ceil(crop_w / 2 * 1e4) / 1e4  # rounded inward: values are stored with 4 decimals
     hi = math.floor((1 - crop_w / 2) * 1e4) / 1e4
     xs_arr = np.array(xs, dtype=float)
     if xs_arr.max() - xs_arr.min() <= rc.static_tolerance:
-        x = float(np.clip(np.median(xs_arr), lo, hi))
+        x = float(np.median(xs_arr))
+        if bounds:  # inside the bounds of (nearly) all samples, if there is such a place
+            b_lo, b_hi = np.percentile([v[1] for v in bounds], 95), np.percentile([v[2] for v in bounds], 5)
+            x = float(np.clip(x, b_lo, b_hi)) if b_lo <= b_hi else x
+        x = float(np.clip(x, lo, hi))
         return [round(x, 4)] * n
     path = np.interp(np.arange(n), frames, xs_arr)  # holds the first/last value at the ends
     sigma = max(1.0, rc.smooth_s * fps / 2)
@@ -465,7 +548,223 @@ def crop_path(frames: list[int], xs: list[float], n: int, fps: float, crop_w: fl
     vmax = rc.max_speed / fps
     for i in range(1, n):  # speed limit: no whip-pans
         path[i] = path[i - 1] + np.clip(path[i] - path[i - 1], -vmax, vmax)
+    if bounds:
+        # a face that jumps between two samples is somebody else: no whip-pan to them
+        steady = [v for j, v in enumerate(bounds)
+                  if all(abs((v[1] + v[2]) - (o[1] + o[2])) / 2 <= max(0.04, 2 * vmax * abs(v[0] - o[0]))
+                         for o in bounds[max(0, j - 1):j + 2])]
+        if steady:
+            f, b_lo, b_hi = (np.array(v, dtype=float) for v in zip(*steady))
+            path = np.clip(path, np.interp(np.arange(n), f, b_lo), np.interp(np.arange(n), f, b_hi))
     return [round(float(v), 4) for v in np.clip(path, lo, hi)]
+
+
+# ---------------------------------------------------------------- two people, one above the other (pure)
+
+DUO_ASPECT = 1080 / 960     # one panel, width / height
+DUO_SHARE = 0.25            # a person seen in this share of the samples is there (profiles are often missed)
+DUO_SMALL = 0.09            # smaller faces (of the frame's height): a wide shot of the room, shown whole
+DUO_MIN_S = 0.8             # a shorter two-person shot between two others doesn't flip the layout
+DUO_FACE = 0.44             # face height, of the panel's height...
+DUO_FACE_MAX = 0.52         # ...up to this when the person would sit off-centre otherwise
+DUO_EYES = 0.40             # eyes this far down the panel
+SAME_LOOK = 0.93            # correlation of two shots' thumbnails that means the same camera framing
+
+
+class SeamSum:
+    """Collects, over a shot's samples, where a vertical edge stands near the middle of the frame."""
+    LO, HI = 0.42, 0.58
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.step = self.lit = None
+
+    def add(self, gray: np.ndarray) -> None:
+        W = gray.shape[1]
+        self.W, a, b = W, int(self.LO * W), int(self.HI * W)
+        g = gray.astype(np.int16)
+        left, right = g[:, a - 1:b - 1], g[:, a + 1:b + 1]
+        step = np.abs(left - right) > 5
+        lit = np.maximum(g[:, a - 3:b - 3], g[:, a + 3:b + 3]) > 10
+        if self.step is None:
+            self.step, self.lit = np.zeros(step.shape, np.float32), np.zeros(step.shape, np.float32)
+        self.step += step
+        self.lit += lit
+        self.n += 1
+
+    def find(self) -> float | None:
+        return None if not self.n else find_seam(self.step / self.n, self.lit / self.n, self.W)
+
+
+def find_seam(step: np.ndarray, lit: np.ndarray, width: int) -> float | None:
+    """x (fraction of the width) of a split screen's seam, or None. step / lit: how often each pixel of the middle
+    columns (SeamSum.LO..HI) is on a vertical edge / next to something bright. Rows that are black on both sides
+    (a dark studio) can't show the seam and don't count; the others must show it, in one straight line."""
+    rows = lit > 0.5
+    n = rows.sum(0)
+    hits = ((step > 0.5) & rows).sum(0)
+    cover = hits / np.maximum(n, 1)
+    ok = (n >= 0.15 * step.shape[0]) & (cover >= 0.6)
+    if not ok.any():
+        return None
+    x = int(np.argmax(np.where(ok, hits, 0)))
+    side = np.r_[hits[max(0, x - 8):max(0, x - 4)], hits[x + 5:x + 9]]
+    if side.size and side.max() > 0.5 * hits[x]:
+        return None  # texture, not a line
+    return round((int(SeamSum.LO * width) + x + 0.5) / width, 4)
+
+
+def same_look(a: np.ndarray | None, b: np.ndarray | None) -> bool:
+    """Two mean thumbnails of the same camera framing (or the same split screen)?"""
+    if a is None or b is None:
+        return False
+    x, y = a.astype(np.float32).ravel(), b.astype(np.float32).ravel()
+    if np.abs(x - y).mean() > 12:
+        return False
+    x, y = x - x.mean(), y - y.mean()
+    return float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-6)) >= SAME_LOOK
+
+
+def find_people(ss: list[FaceSample], rc: ReframeCfg, overlays: list[list[float]] | None = None,
+                seam: float | None = None) -> list[np.ndarray]:
+    """The people of a shot, left to right: for each, their faces [head centre x, cy, w, h] over the samples (at most one
+    per sample). Small background faces and people seen in less than DUO_SHARE of the samples are left out."""
+    rows = [(k, f[0] + head_shift(f), *f[1:4]) for k, s in enumerate(ss) for f in s.faces
+            if f[3] >= rc.min_face_h and not _is_overlay(f, overlays or [])]
+    if not rows:
+        return []
+    F = np.array(rows, dtype=float)
+    area = F[:, 3] * F[:, 4]
+    F = F[area >= rc.group_ratio * np.percentile(area, 75)]
+    order = F[np.argsort(F[:, 1])]
+    if seam is not None:
+        groups = [order[order[:, 1] < seam], order[order[:, 1] >= seam]]
+    else:  # split where the positions leave a gap; people move, so a gap is measured in face widths
+        cut = np.flatnonzero(np.diff(order[:, 1]) > 0.5 * np.median(order[:, 3])) + 1
+        groups = np.split(order, cut)
+    out = []
+    for g in groups:
+        if not len(g):
+            continue
+        one = g[np.lexsort((-g[:, 3] * g[:, 4], g[:, 0]))]     # the biggest face of each sample
+        one = one[np.unique(one[:, 0], return_index=True)[1]]
+        if len(one) >= max(2, DUO_SHARE * len(ss)):
+            out.append(one)
+    return out
+
+
+def seam_through_face(ss: list[FaceSample], seam: float, rc: ReframeCfg, overlays=None) -> bool:
+    """The "seam" runs through somebody's face: it is an edge in the scene (a laptop, a door), not a split screen."""
+    on = [any(f[3] >= rc.min_face_h and f[0] - 0.35 * f[2] < seam < f[0] + 0.35 * f[2]
+              and not _is_overlay(f, overlays or []) for f in s.faces) for s in ss]
+    seen = sum(bool(s.faces) for s in ss)
+    return sum(on) >= max(1, 0.3 * seen)
+
+
+def _pair(ss: list[FaceSample], crop_w: float, rc: ReframeCfg, overlays, seam: float | None
+          ) -> tuple[np.ndarray, np.ndarray] | None:
+    """The two people of a shot that needs two panels, or None."""
+    people = find_people(ss, rc, overlays, seam)
+    if len(people) != 2:
+        return None
+    a, b = people
+    if seam is None:
+        both = len(np.intersect1d(a[:, 0], b[:, 0]))
+        turns = int((np.diff([w for _, w in sorted([(k, 0) for k in a[:, 0]] + [(k, 1) for k in b[:, 0]])]) != 0).sum())
+        if both < 0.1 * len(ss) and turns < 4:
+            return None  # one person who moved across the frame
+        ma, mb = np.median(a[:, 1:], axis=0), np.median(b[:, 1:], axis=0)
+        if (mb[0] + mb[2] / 2) - (ma[0] - ma[2] / 2) <= crop_w * 0.85:
+            return None  # one window holds both
+    return a[:, 1:], b[:, 1:]
+
+
+def panel_crop(faces: np.ndarray, lo: float, hi: float, aspect: float, bottom: float = 1.0) -> list[float]:
+    """Crop [x0, y0, x1, y1] (fractions of the source) on one person: head and shoulders, eyes DUO_EYES down,
+    inside the columns lo..hi. faces: their [cx, cy, w, h] over the shot; aspect: the crop's width / height in
+    fractions of the source."""
+    cx, cy, w, h = np.median(faces, axis=0)
+    left, right = np.percentile(faces[:, 0] - faces[:, 2] / 2, 5), np.percentile(faces[:, 0] + faces[:, 2] / 2, 95)
+    top = np.percentile(faces[:, 1] - faces[:, 3] / 2, 5) - 0.35 * h     # the hair is above the face box
+    chin = np.percentile(faces[:, 1] + faces[:, 3] / 2, 95)
+    most = min(bottom, (hi - lo) / aspect)
+    need = max((right - left + 0.3 * w) / aspect, (chin - top) * 1.1)     # everywhere the head goes, whole
+    size = min(most, max(h / DUO_FACE, need))
+    least = min(size, max(h / DUO_FACE_MAX, need))
+    mid = (left + right) / 2 if right - left > 1.5 * w else cx
+    while True:
+        cw = size * aspect
+        x0 = float(np.clip(mid - cw / 2, lo, hi - cw))
+        if abs(x0 + cw / 2 - mid) <= 0.1 * cw or size <= least:
+            break
+        size = max(least, size * 0.97)
+    y0 = min((cy - 0.1 * h) - DUO_EYES * size, top)
+    y0 = float(np.clip(y0, 0.0, bottom - size))
+    return [round(v, 4) for v in (x0, y0, x0 + cw, y0 + size)]
+
+
+def duo_crops(a: np.ndarray, b: np.ndarray, crop_w: float, seam: float | None = None) -> list[list[float]]:
+    """The two panels' crops, left person first; neither reaches over the seam or into the other person."""
+    aspect = DUO_ASPECT * crop_w / (9 / 16)
+    ma, mb = np.median(a, axis=0), np.median(b, axis=0)
+    if seam is not None:
+        end, start = seam - 0.006, seam + 0.006
+    else:  # halfway between the two faces, but in the middle of the frame if that is close: a split screen's seam
+        # doesn't always show (black on black)
+        end = start = ((ma[0] + ma[2] / 2) + (mb[0] - mb[2] / 2)) / 2
+        if abs(end - 0.5) < 0.06:
+            end, start = 0.494, 0.506
+    return [panel_crop(a, 0.0, float(end), aspect), panel_crop(b, float(start), 1.0, aspect)]
+
+
+def plan_duos(bounds: list[tuple[int, int]], samples: list[FaceSample], fps: float, crop_w: float, rc: ReframeCfg,
+              overlays=None, seams=None, looks=None) -> dict[int, Shot]:
+    """The shots with two people who need a panel each: {shot index: Shot}. What a shot's own samples don't show
+    (a profile the detector misses) is taken from the clip's other shots with the same camera framing."""
+    n = len(bounds)
+    seams, looks = seams or [None] * n, looks or [None] * n
+    mine = [[s for s in samples if a <= s.f < b] for a, b in bounds]
+    seams = [None if x is not None and seam_through_face(ss, x, rc, overlays) else x for x, ss in zip(seams, mine)]
+    out: dict[int, Shot] = {}
+    for k, (a, b) in enumerate(bounds):
+        alike = [j for j in range(n) if j != k and same_look(looks[k], looks[j])]
+        seam = seams[k] if seams[k] is not None else next((seams[j] for j in alike if seams[j] is not None), None)
+        pair = _pair(mine[k], crop_w, rc, overlays, seam)
+        if pair is None and alike:
+            pair = _pair([s for j in sorted([k, *alike]) for s in mine[j]], crop_w, rc, overlays, seam)
+        if pair is None:
+            continue
+        if max(float(np.median(p[:, 3])) for p in pair) < DUO_SMALL:
+            out[k] = Shot(start=a, end=b, mode="fit", why="wide shot of the room")
+            continue
+        cams = duo_crops(*pair, crop_w, seam)
+        why = "split screen: one above the other" if seam is not None else "two people, one above the other"
+        out[k] = Shot(start=a, end=b, mode="duo", cams=cams, why=why)
+        if b - a < DUO_MIN_S * fps and 0 < k < n - 1:
+            out[k] = _duo_blip(out[k], pair, crop_w, seam)
+    return out
+
+
+def _duo_blip(s: Shot, pair, crop_w: float, seam: float | None) -> Shot:
+    """A two-person shot too short for its own layout: the bigger person alone."""
+    who = max((0, 1), key=lambda j: float(np.median(pair[j][:, 2] * pair[j][:, 3])))
+    lo, hi = crop_w / 2, 1 - crop_w / 2
+    if seam is not None:
+        lo, hi = (lo, min(hi, seam - crop_w / 2)) if who == 0 else (max(lo, seam + crop_w / 2), hi)
+    x = round(float(np.clip(np.median(pair[who][:, 0]), lo, max(lo, hi))), 4)
+    return Shot(start=s.start, end=s.end, mode="track", x=[x] * (s.end - s.start), why="short two-person shot")
+
+
+def duo_keep(cams: list[list[float]], keep_h: float) -> list[list[float]]:
+    """The panels' crops moved up (or, when that isn't enough, made smaller) so they end above keep_h."""
+    out = []
+    for x0, y0, x1, y1 in cams:
+        y0, y1 = y0 - min(y0, max(0.0, y1 - keep_h)), y1 - min(y0, max(0.0, y1 - keep_h))
+        if y1 > keep_h:
+            inset = (x1 - x0) * (y1 - keep_h) / (y1 - y0) / 2
+            x0, x1, y1 = x0 + inset, x1 - inset, keep_h
+        out.append([x0, y0, x1, y1])
+    return out
 
 
 # ---------------------------------------------------------------- facecam detection (pure)

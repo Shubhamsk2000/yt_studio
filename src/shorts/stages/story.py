@@ -357,7 +357,7 @@ def spoken_s(s: Sentence) -> float:
 
 
 def label_beats(pieces: list[tuple[float, float, str]], key_t: float | None) -> list[tuple[float, float, str]]:
-    """Models often call every piece "build", and then no beat ever changes (no flash, no whoosh). Without a
+    """Models often call every piece "build", and then no beat ever changes. Without a
     payoff label the key moment's piece is the payoff, what follows it the reaction, and the opening the hook."""
     if key_t is None or len(pieces) < 3 or any(beat == "payoff" for *_, beat in pieces):
         return pieces

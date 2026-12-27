@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import type { EditorCaptions, EditorData } from "../api";
+import type { ClipBackground } from "../api";
 import { FILL, clamp, keepH, type Win } from "./frame";
 
 export type PreviewOpts = {
@@ -9,6 +10,7 @@ export type PreviewOpts = {
   hookY: number;        // banner's vertical centre, fraction of the height
   hookAlways?: boolean; // show it past its first seconds (while it's being placed)
   captions?: boolean;   // draw the captions (default on)
+  background?: ClipBackground; // around a picture that doesn't fill the screen
 };
 
 /** Where the hook banner was drawn (fractions of the height), for dragging it. */
@@ -37,7 +39,12 @@ function wrap(text: string, max: number): string[] {
 }
 
 /** Blurred, dimmed fill of the rectangle: the centre of the frame in its shape, drawn tiny and scaled up. */
-function blurFill(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: EditorData, x: number, y: number, w: number, h: number) {
+function blurFill(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: EditorData, x: number, y: number, w: number, h: number, bg?: ClipBackground) {
+  if (bg === "white") {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
   const vw = video.videoWidth;
   const vh = video.videoHeight * keepH(d);
   small ??= document.createElement("canvas");
@@ -56,12 +63,12 @@ function blurFill(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: Edi
 
 /** Facecam layout (mirrors render.compose_split / compose_pip): the gameplay window fills its area (or sits
  * full width over blur when wider), then the cam panel on top or the corner cam(s). */
-function drawCamLayout(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: EditorData, win: Win, W: number, H: number) {
+function drawCamLayout(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d: EditorData, win: Win, W: number, H: number, bg?: ClipBackground) {
   const cv = win.cam!;
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (cv.sized && cv.game) {  // window sizes from the editor: each window centred over a blurred fill
-    blurFill(ctx, video, d, 0, 0, W, H);
+    blurFill(ctx, video, d, 0, 0, W, H, bg);
     for (const { src, dst } of cv.tiles) {
       ctx.drawImage(video, src[0] * vw, src[1] * vh, (src[2] - src[0]) * vw, (src[3] - src[1]) * vh,
         dst[0] * W, dst[1] * H, dst[2] * W, dst[3] * H);
@@ -84,7 +91,7 @@ function drawCamLayout(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, d
   const bandH = Math.min(ah, W / (cw / ch));
   if (bandH >= ah - 0.5) ctx.drawImage(video, left, sy, cw, ch, 0, top, W, ah);
   else {
-    blurFill(ctx, video, d, 0, top, W, ah);
+    blurFill(ctx, video, d, 0, top, W, ah, bg);
     ctx.drawImage(video, left, sy, cw, ch, 0, top + (ah - bandH) / 2, W, bandH);
   }
   for (const { src, dst } of cv.tiles) {
@@ -188,14 +195,18 @@ export function drawFrame(ctx: CanvasRenderingContext2D, video: HTMLVideoElement
   const vw = video.videoWidth;
   const vh = video.videoHeight * keepH(d);
 
-  if (win.cam) {
-    drawCamLayout(ctx, video, d, win, W, H);
+  if (win.duo) {
+    win.duo.forEach(([x0, y0, x1, y1], i) =>
+      ctx.drawImage(video, x0 * vw, y0 * video.videoHeight, (x1 - x0) * vw, (y1 - y0) * video.videoHeight,
+        0, (i * H) / 2, W, H / 2));
+  } else if (win.cam) {
+    drawCamLayout(ctx, video, d, win, W, H, o.background);
   } else if (win.kind === "crop") {
     const cw = Math.min(vw, vh * FILL);
     const left = clamp(win.x * vw - cw / 2, 0, vw - cw);
     ctx.drawImage(video, left, 0, cw, vh, 0, 0, W, H);
   } else {
-    blurFill(ctx, video, d, 0, 0, W, H);
+    blurFill(ctx, video, d, 0, 0, W, H, o.background);
     const a = win.kind === "split" ? d.layout.max_aspect : win.a;
     const cw = Math.min(vw, vh * a);
     const left = clamp(win.x * vw - cw / 2, 0, vw - cw);

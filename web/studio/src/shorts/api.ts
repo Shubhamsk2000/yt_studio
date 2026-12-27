@@ -4,7 +4,7 @@ import { stagesProgress, type Stage } from "@kit/types";
 export { ApiError };
 export type { Stage };
 export type StageStatus = Stage["status"];
-export type JobStatus = "queued" | "running" | "done" | "failed" | "interrupted";
+export type JobStatus = "queued" | "running" | "waiting" | "done" | "failed" | "interrupted"; // waiting: for Claude Code to write the scripts
 
 export interface ExportState {
   status: "queued" | "running" | "done" | "failed";
@@ -28,19 +28,22 @@ export interface JobStats {
 
 export type FocusMode = "prefer" | "only";
 
-/** What kind of video it is (chosen in the New project dialog). Only gameplay gets a facecam layout. */
-export type VideoType = "gameplay" | "talking" | "podcast" | "other";
-export type ClipLength = "short" | "long";
+/** What kind of video it is. "talking" and "other" are older names for "stream" (see plan.ts). */
+export type VideoType = "stream" | "gameplay" | "podcast" | "talking" | "other";
+/** What is made from it: one continuous scene, several shots cut into a story, or a countdown. */
+export type ScriptFormat = "moment" | "story" | "ranking";
+export type RankingLength = "short" | "long"; // long = 2-4 min, 16:9
+export type Writer = "auto" | "claude";
 
-/** Choices from the New project dialog (undefined = the Settings default). */
-export interface JobOptions {
+/** The choices of a project (New project and Make again). */
+export interface PlanBody {
   video_type?: VideoType;
-  channel?: string;
-  screen_layout?: "split" | "pip";
-  background?: Background;
-  clip_length?: ClipLength;
-  max_clips?: number;
+  formats?: ScriptFormat[];
+  ranking_length?: RankingLength;
+  writer?: Writer;
+  focus?: string;
 }
+export interface CreateOptions extends PlanBody { channel?: string }
 
 /** A YouTube channel the studio makes shorts for (data/channels/<id>.yaml), edited on the Channels page. */
 export interface ChannelFields {
@@ -137,6 +140,10 @@ export interface Job {
   picked_focus: Focus | null; // the current picks were made with this
   channel: string | null; // the channel these shorts are for (null = made before channels)
   kind: "video" | "compilation"; // compilation: one Short built from the archive's moments
+  video_type?: VideoType | null;
+  formats?: ScriptFormat[];  // [] = made before script formats
+  ranking_length?: RankingLength | null;
+  writer?: Writer | null;
 }
 
 export type CompFormat = "auto" | "countdown" | "montage";
@@ -232,7 +239,16 @@ export interface Clip {
   thumb_url?: string | null;  // a still of the preview (cards load the video only on hover)
   final_url: string | null;
   upload_text: string;
+  format?: ScriptFormat;
+  landscape?: boolean;        // a long ranking: 16:9
+  parts?: ClipPart[];
+  why?: string;
+  qa?: ClipQa | null;         // null = not checked yet
 }
+
+/** One shot of a clip's script (source seconds). */
+export interface ClipPart { start: number; end: number; beat?: string; label?: string }
+export interface ClipQa { verdict: "ok" | "warn" | "fail"; issues: { code: string; message: string }[] }
 
 /** Where a clip starts in the source video (a mix: its first moment). */
 export const sourceStart = (c: Pick<Clip, "start" | "segments">) => c.segments?.[0]?.[0] ?? c.start;
@@ -243,6 +259,7 @@ export interface ClipsData {
   note: string | null;
   candidates: number;
   rejected: Record<string, number>;
+  author?: string;            // who wrote the scripts: "claude", "free AI" or ""
   clips: Clip[];
 }
 
@@ -278,7 +295,7 @@ export interface CamBox {
 export interface EditorShot {
   start: number;
   end: number;
-  mode: "track" | "fit" | "center" | "split" | "manual";
+  mode: "track" | "fit" | "center" | "split" | "duo" | "manual";
   why: string;
   x: number[] | null;
   cams: number[][];
@@ -354,7 +371,9 @@ export interface EditorData {
 }
 
 export type ScreenLayout = "split" | "pip" | "track";
-export type Background = "blur" | "tweet";
+export type Background = "blur" | "white" | "tweet";
+/** What is around one clip's picture when it doesn't fill the screen (clip editor). */
+export type ClipBackground = "blur" | "white";
 
 export interface Layout {
   screen_layout: ScreenLayout;
@@ -416,11 +435,10 @@ export const api = {
   job: (id: string) => request<Job>(J(id)),
   log: (id: string, after = -1) => request<LogPage>(`${J(id)}/log?after=${after}`),
   probe: (url: string) => request<Probe>(`${S}/probe?url=${encodeURIComponent(url)}`, { timeoutMs: 90000 }),
-  create: (url: string, focus?: Focus | null, options?: JobOptions) =>
-    request<Job>(`${S}/jobs`, {
-      ...json("POST", { url, focus: focus?.text ?? "", focus_mode: focus?.mode ?? "prefer", ...options }),
-      timeoutMs: 90000,
-    }),
+  create: (url: string, options: CreateOptions) =>
+    request<Job>(`${S}/jobs`, { ...json("POST", { url, ...options }), timeoutMs: 90000 }),
+  /** Save the choices and write the scripts again. */
+  setPlan: (id: string, plan: PlanBody) => request<Job>(`${J(id)}/plan`, json("PUT", plan)),
   setFocus: (id: string, text: string, mode: FocusMode, repick = true) =>
     request<Job>(`${J(id)}/focus`, json("PUT", { text, mode, repick })),
   retry: (id: string) => request<Job>(`${J(id)}/retry`, json("POST")),
@@ -440,9 +458,9 @@ export const api = {
   editor: (id: string, clipId: string) => request<EditorData>(`${J(id)}/clips/${encodeURIComponent(clipId)}/editor`),
   warmProxy: (id: string, clipId: string) =>
     request<void>(`${J(id)}/clips/${encodeURIComponent(clipId)}/proxy`, { method: "POST", timeoutMs: 300000 }),
-  setFraming: (id: string, clipId: string, keys: FrameKey[], keepCam: boolean, cam: CamBox | null, split: SplitSize | null) =>
-    request<{ keys: FrameKey[]; keep_cam: boolean; cam: CamBox | null; split: SplitSize | null; rerender: boolean }>(
-      `${J(id)}/clips/${encodeURIComponent(clipId)}/framing`, json("PUT", { keys, keep_cam: keepCam, cam, split })),
+  setFraming: (id: string, clipId: string, keys: FrameKey[], keepCam: boolean, cam: CamBox | null, split: SplitSize | null, background: ClipBackground) =>
+    request<{ keys: FrameKey[]; keep_cam: boolean; cam: CamBox | null; split: SplitSize | null; background: ClipBackground; rerender: boolean }>(
+      `${J(id)}/clips/${encodeURIComponent(clipId)}/framing`, json("PUT", { keys, keep_cam: keepCam, cam, split, background })),
   trim: (id: string, clipId: string) => request<TrimData>(`${J(id)}/clips/${encodeURIComponent(clipId)}/trim`),
   setTrim: (id: string, clipId: string, start: number, end: number) =>
     request<{ clip: Clip; dropped_keys: number; rerender: boolean }>(
@@ -494,17 +512,12 @@ export const editorHref = (id: string, clipId: string) => `/jobs/${encodeURIComp
 export function uploadVideo(
   file: File,
   onProgress: (loaded: number, total: number) => void,
-  focus?: Focus | null,
-  options?: JobOptions,
+  options: CreateOptions = {},
 ): { done: Promise<Job>; abort: () => void } {
   const xhr = new XMLHttpRequest();
   const done = new Promise<Job>((resolve, reject) => {
     const params = new URLSearchParams();
-    if (focus?.text.trim()) {
-      params.set("focus", focus.text.trim());
-      params.set("focus_mode", focus.mode);
-    }
-    for (const [k, v] of Object.entries(options ?? {})) if (v !== undefined && v !== null) params.set(k, String(v));
+    for (const [k, v] of Object.entries(options)) if (v !== undefined && v !== null) params.set(k, String(v));
     const q = params.toString() ? `?${params}` : "";
     xhr.open("PUT", `${S}/uploads/${encodeURIComponent(file.name)}${q}`);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded, e.total);

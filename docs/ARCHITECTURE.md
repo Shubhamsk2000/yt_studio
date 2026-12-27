@@ -82,6 +82,22 @@ flowchart TD
     class files,ex,s7 out
 ```
 
+Projects made with **"What to make"** (moment, story, ranking) replace step 3 with scripts
+([script.py](../src/shorts/stages/script.py)); the channel format above is for older projects.
+
+```mermaid
+flowchart LR
+    t["Transcript"] --> l["Free AI lists the best scenes<br/>shortlist.json"] --> w{"Who writes?"}
+    w -->|free AI| f["Scripts"]
+    w -->|Claude Code| p["Project waits<br/>/make-shorts id"] --> b["Reads the brief,<br/>writes the scripts"]
+    f --> v["Same check for both:<br/>real lines, 30-60 s or 2-4 min"]
+    b --> v
+    v --> s["script.json, selection.json"] --> r["Clip video, reframe,<br/>captions, render"] --> q["Quality check<br/>qa.json"]
+```
+
+A script is a list of parts (transcript lines). `build()` turns it into a clip on its own timeline, so the length is
+known before anything is rendered. A script with problems is refused with the reason and nothing is saved.
+
 Yellow is you, purple calls an online AI, green is a finished video. Everything else runs on this machine.
 
 Uploading to YouTube is done by hand. The studio does not upload.
@@ -300,7 +316,7 @@ flowchart TD
     a["Words of this clip"] --> b["Cut the quiet pauses between words"]
     b --> c["Stories and mixes: keep only the pieces"]
     c --> d["Move the words onto the new, shorter timeline"]
-    d --> e["Plan the effects: zooms, flashes,<br/>sounds, action notes, replay"]
+    d --> e["Plan the effects: slow zoom, soft cuts,<br/>action notes, replay"]
     r["Reframe plan with the text<br/>found in the picture"] --> f{"The video has its own captions<br/>along the bottom?"}
     f -->|yes| g["Crop that strip away,<br/>at most the bottom 22%"]
     f -->|no| h["Keep the full picture"]
@@ -321,11 +337,9 @@ flowchart TD
 
 | Effect (`viral`) | When it happens |
 |---|---|
-| Zoom change | At every cut, and about every 2 seconds in a longer shot |
+| Slow zoom | In and out through every scene, never a jump |
 | Quick push-in | On the key moment and on each action note |
-| White flash and whoosh | When the story changes part (hook, build-up, payoff), or at a mix's next moment |
-| Hit sound | On the key moment |
-| Pop sound | On each action note |
+| Soft cut | At every cut to another scene the old picture melts into the new one (0.13 s; 0.07 s where only a pause was removed), and the sound of both overlaps (`stages/smooth.py`) |
 | Slow-motion replay | At the end, if the video AI chose one |
 | Stronger colours, channel handle | The whole time |
 
@@ -338,7 +352,7 @@ approve is what you get.
 flowchart LR
     src["sources/clip.mkv"] --> dec["ffmpeg<br/>decode the kept parts"]
     dec --> lay["Lay out each frame<br/>crop, track, split, fit, blur"]
-    lay --> fx["Zooms, flashes, replay"]
+    lay --> fx["Slow zoom, soft cuts, replay"]
     fx --> enc["ffmpeg<br/>colours, sharpen, burn in captions, encode"]
     src --> aud["Sound: cut pauses, remove rumble,<br/>add effects, set the loudness"]
     aud --> enc
@@ -462,6 +476,7 @@ server restarts.
 |---|---|---|
 | `shorts.select` | Moments: propose clips | NVIDIA |
 | `shorts.refine` | Moments: editor pass | NVIDIA |
+| `shorts.script` | Moment, story and ranking scripts (when the free AI writes) | Groq |
 | `shorts.story` | Stories: incidents, condensing, mixes | Gemini (`default`) |
 | `shorts.watch` | Stories: watch the cut | Gemini (`media`), the only one that takes video |
 | `shorts.compile` | Compilations: shortlist, then cut | Gemini (`default`) |

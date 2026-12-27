@@ -19,7 +19,7 @@ from . import __version__
 WEB_DIST = WEB_DIR / "studio" / "dist"
 
 
-SHORTS_AI_TASKS = ["shorts.select", "shorts.refine"]
+SHORTS_AI_TASKS = ["shorts.select", "shorts.refine", "shorts.script"]
 
 
 class ModelPick(BaseModel):

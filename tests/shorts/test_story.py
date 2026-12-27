@@ -105,16 +105,16 @@ def _clip_story() -> Clip:
 def test_fx_plan_places_effects_on_the_output_timeline():
     c = _clip_story()
     keep = pacing.story_keep(c, None)
-    st = StyleCfg(**{**fxmod.StyleCfg().model_dump(), "zoom_cuts": True, "zoom_every_s": 2.6, "flash": True, "punch_in": True,
-                     "action_captions": True, "replay": True, "sfx": True})
-    p = fxmod.plan(c, keep, 0.0, st, word_starts=[1, 3, 5, 9, 12, 15, 19, 21, 24])
+    st = StyleCfg(**{**fxmod.StyleCfg().model_dump(), "zoom_cuts": True, "zoom_every_s": 5.0, "blend_s": 0.2, "punch_in": True,
+                     "action_captions": True, "replay": True})
+    p = fxmod.plan(c, keep, 0.0, st)
     assert p.total == 28.0                       # 8 + 10 + 10 seconds kept
-    assert p.flashes[:2] == [8.0, 18.0]          # hook -> build -> payoff
-    assert p.flashes[-1] == 28.0 and p.replay == (52.0, 54.2)  # flash into the replay, capped at replay_max_s
+    assert p.blends == [(8.0, 0.2), (18.0, 0.2)]  # both cuts jump in time: they melt
+    assert p.replay == (52.0, 54.2)  # capped at replay_max_s
     assert p.actions == [(20.0, "*FALLS IN*")]
-    assert 20.0 in p.punches and p.hits == [21.0]
-    assert p.zoom_at(0.5) == 1.0 and p.zoom_at(8.5) == st.zoom_amount
-    assert p.flash_at(8.01) > 0.5 and p.flash_at(9) == 0.0
+    assert 20.0 in p.punches
+    assert p.zoom_at(0) == p.zoom_at(8.0) == 1.0 and p.zoom_at(13.0) == pytest.approx(st.zoom_amount)
+    assert p.blend_at(7.9) == (-1, 0.0) and p.blend_at(8.0) == (0, 1.0) and p.blend_at(8.25)[0] == -1
     assert abs(p.length - (28.0 + 2.2 / st.replay_speed)) < 1e-6
     again = fxmod.FxPlan.from_dict(p.to_dict())
     assert again == p

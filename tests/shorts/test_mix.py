@@ -100,11 +100,11 @@ def test_captions_follow_the_mix_not_the_source():
     assert mix.view(T, plain) is T
 
 
-def test_every_moment_change_flashes_and_shows_its_number():
+def test_every_moment_change_is_soft_and_shows_its_number():
     c = _c()
-    st = Config().style.model_copy(update={"flash": True, "action_captions": True, "sfx": True})
+    st = Config().style.model_copy(update={"blend_s": 0.17, "action_captions": True})
     p = fx.plan(c, [(a, b) for a, b in c.pieces], 0.0, st)
-    assert len(p.flashes) == 4 and [x[:2] for _, x in p.actions] == ["#1", "#2", "#3", "#4", "#5"]
+    assert len(p.blends) == 4 and [x[:2] for _, x in p.actions] == ["#1", "#2", "#3", "#4", "#5"]
 
 
 def test_a_mix_cant_be_trimmed_and_links_to_its_first_moment():

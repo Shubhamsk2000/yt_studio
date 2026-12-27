@@ -18,7 +18,7 @@
 # Several keys for one provider: GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3... in .env. The next key is
 # used when one runs out of quota or is refused (quota is counted per key and model).
 #
-# Task names: shorts.select, shorts.refine (moments), shorts.story (story shorts: incidents + condensing),
+# Task names: shorts.select, shorts.refine (moments), shorts.script (moment / story / ranking scripts), shorts.story (story shorts: incidents + condensing),
 # shorts.watch (a video model watches each story cut: needs video, so Gemini via media:)
 
 fallback: auto
@@ -34,6 +34,8 @@ media:
 tasks:
   shorts.select: {provider: nvidia}   # uses providers.nvidia.models (nemotron)
   shorts.refine: {provider: nvidia}
+  # scripts (moment / story / ranking): small requests, so Groq's fast model fits; the others when it is busy
+  shorts.script: {provider: groq, models: [openai/gpt-oss-120b]}
   # Example: send only the shorts clip picker to NVIDIA's free endpoint:
   # shorts.select: {provider: nvidia, models: [meta/llama-3.3-70b-instruct]}
 

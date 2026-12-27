@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, Check, CircleAlert, Copy, Info, Maximize2, Search, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, Check, CircleAlert, Copy, Info, Maximize2, Search, Sparkles, TriangleAlert, X } from "lucide-react";
 import { api, isActive, isExporting, type Job, type LogEntry } from "../api";
 import { useToast } from "@kit/feedback";
 import { copyText, cx } from "../lib";
@@ -9,11 +9,9 @@ const MAX_LINES = 3000;
 type Filter = "all" | "issues";
 
 /** The project's activity log, live: what the pipeline is doing right now, step by step. */
-export function Console({ job, onIssues }: { job: Job; onIssues?: (n: number) => void }) {
-  const { entries, loaded } = useLog(job);
+export function Console({ job, entries: all, loaded }: { job: Job; entries: LogEntry[]; loaded: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  const issues = useMemo(() => entries.filter((e) => e.level === "warn" || e.level === "error").length, [entries]);
-  useEffect(() => onIssues?.(issues), [issues, onIssues]);
+  const entries = useMemo(() => all.filter((e) => claudeNote(e) == null), [all]);  // ClaudeFeed shows those
   useEffect(() => {
     if (!expanded) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setExpanded(false);
@@ -23,12 +21,12 @@ export function Console({ job, onIssues }: { job: Job; onIssues?: (n: number) =>
   }, [expanded]);
   return (
     <>
-      <LogView job={job} entries={entries} loaded={loaded} height="h-[420px]" onExpand={() => setExpanded(true)} />
+      <LogView job={job} entries={entries} loaded={loaded} height="min-h-72 flex-1" onExpand={() => setExpanded(true)} />
       {expanded && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-0 backdrop-blur-sm sm:p-6"
           onMouseDown={(e) => e.target === e.currentTarget && setExpanded(false)}>
           <div className="fade-in flex h-full w-full max-w-6xl flex-col overflow-hidden border border-white/10 bg-[#0c0c0f] shadow-2xl sm:h-[86dvh] sm:rounded-2xl">
-            <LogView job={job} entries={entries} loaded={loaded} height="min-h-0 flex-1" wide onClose={() => setExpanded(false)} />
+            <LogView job={job} entries={all} loaded={loaded} height="min-h-0 flex-1" wide onClose={() => setExpanded(false)} />
           </div>
         </div>,
         document.body,
@@ -37,22 +35,26 @@ export function Console({ job, onIssues }: { job: Job; onIssues?: (n: number) =>
   );
 }
 
-/** Polls the log incrementally: fast while the project is working, slowly otherwise. */
-function useLog(job: Job) {
+const CLAUDE = "Claude: ";
+/** What Claude Code wrote in the log, without its prefix (null = a line of the pipeline). */
+export const claudeNote = (e: LogEntry) => (e.msg.startsWith(CLAUDE) ? e.msg.slice(CLAUDE.length) : null);
+
+/** Polls the log incrementally: fast while the project is working or waits for Claude, slowly otherwise. */
+export function useLog(id: string, busy: boolean) {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const last = useRef(-1);
-  const busy = isActive(job.status) || isExporting(job);
   const busyRef = useRef(busy);
   busyRef.current = busy;
 
   const load = useCallback(async () => {
     try {
-      const page = await api.log(job.id, last.current);
-      if (page.entries.length) {
+      const page = await api.log(id, last.current);
+      const fresh = page.entries.filter((e) => e.i > last.current);  // two requests can overlap
+      if (fresh.length) {
         last.current = page.last;
         setEntries((old) => {
-          const next = [...old, ...page.entries];
+          const next = [...old, ...fresh];
           return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
         });
       }
@@ -60,21 +62,21 @@ function useLog(job: Job) {
     } catch {
       /* the page shows the connection state already */
     }
-  }, [job.id]);
+  }, [id]);
 
   useEffect(() => {
     last.current = -1;
     setEntries([]);
     setLoaded(false);
     let stop = false;
-    let id = 0;
+    let timer = 0;
     const tick = async () => {
       if (!document.hidden) await load();
-      if (!stop) id = window.setTimeout(tick, busyRef.current ? 1200 : 6000);
+      if (!stop) timer = window.setTimeout(tick, busyRef.current ? 1200 : 6000);
     };
     tick();
-    return () => { stop = true; window.clearTimeout(id); };
-  }, [job.id, load]);
+    return () => { stop = true; window.clearTimeout(timer); };
+  }, [id, load]);
 
   useEffect(() => { if (busy) load(); }, [busy, load]); // a run just started: show it at once
   return { entries, loaded };
@@ -125,12 +127,12 @@ function LogView({ job, entries, loaded, height, wide, onExpand, onClose }: {
   }
 
   return (
-    <div className={cx("flex flex-col overflow-hidden bg-[#0c0c0f] text-zinc-300", wide ? "h-full" : "rounded-b-2xl")}>
+    <div className={cx("flex flex-col overflow-hidden bg-[#0c0c0f] text-zinc-300", wide ? "h-full" : "flex-1")}>
       {/* toolbar */}
       <div className="flex items-center gap-2 border-b border-white/[0.07] px-3 py-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
           <span className={cx("size-1.5 rounded-full", live ? "animate-pulse bg-emerald-400" : "bg-zinc-600")} />
-          {live ? "Live" : "Idle"}
+          {live ? "Live" : "Log"}
         </span>
         <div className="ml-1 inline-flex rounded-md bg-white/[0.04] p-0.5 text-[11px] font-medium">
           {([["all", `All ${entries.length}`], ["issues", `Issues ${issues}`]] as const).map(([k, label]) => (
@@ -162,7 +164,7 @@ function LogView({ job, entries, loaded, height, wide, onExpand, onClose }: {
           ) : !shown.length ? (
             <div className="grid h-full place-items-center px-6 text-center font-sans text-xs text-zinc-500">
               {entries.length ? "No lines match." : (
-                <span>No activity logged yet.<br /><span className="text-zinc-600">The next run (retry, re-render, export…) is logged here step by step.</span></span>
+                <span>No activity logged yet.<br /><span className="text-zinc-600">The next run is shown here step by step.</span></span>
               )}
             </div>
           ) : (
@@ -200,8 +202,11 @@ const TONE: Record<LogEntry["level"], { icon: typeof Info; c: string; text: stri
   error: { icon: CircleAlert, c: "text-red-400", text: "text-red-300", row: "bg-red-500/[0.08]" },
 };
 
+const CLAUDE_TONE = { icon: Sparkles, c: "text-violet-400", text: "text-violet-200", row: "bg-violet-400/[0.08]" };
+
 function Line({ e, label, wide }: { e: LogEntry; label?: string; wide?: boolean }) {
-  const t = TONE[e.level] ?? TONE.info;
+  const note = claudeNote(e);
+  const t = note != null ? CLAUDE_TONE : TONE[e.level] ?? TONE.info;
   const Icon = t.icon;
   if (!wide) {  // the side panel: the message gets the full width, time and step underneath
     return (

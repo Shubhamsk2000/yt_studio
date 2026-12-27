@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { ArrowRight, FileVideo, Link2, Upload, X } from "lucide-react";
-import { api, jobHref, uploadVideo, type Focus, type JobOptions } from "../api";
+import { api, jobHref, uploadVideo, type CreateOptions } from "../api";
 import { cx, errorText, fmtBytes, fmtEta, navigate } from "../lib";
 import { NewProjectDialog, type NewSource } from "./NewProjectDialog";
 import { Button, ProgressBar } from "./ui";
@@ -42,9 +42,9 @@ export function UrlForm({ blocked }: { blocked?: string | null }) {
     setPending({ kind: "file", file });
   }
 
-  async function sendFile(file: File, focus: Focus | null, options: JobOptions) {
+  async function sendFile(file: File, options: CreateOptions) {
     setPending(null);
-    const { done, abort } = uploadVideo(file, (loaded) => setUpload((u) => (u ? { ...u, loaded } : u)), focus, options);
+    const { done, abort } = uploadVideo(file, (loaded) => setUpload((u) => (u ? { ...u, loaded } : u)), options);
     setUpload({ name: file.name, size: file.size, loaded: 0, t0: Date.now(), abort });
     try {
       const job = await done;
@@ -81,13 +81,13 @@ export function UrlForm({ blocked }: { blocked?: string | null }) {
     setPending({ kind: "url", url: parsed.toString() });
   }
 
-  async function start(focus: Focus | null, options: JobOptions) {
+  async function start(options: CreateOptions) {
     if (!pending) return;
-    if (pending.kind === "file") return sendFile(pending.file, focus, options);
+    if (pending.kind === "file") return sendFile(pending.file, options);
     setBusy(true);
     setStartErr(null);
     try {
-      const job = await api.create(pending.url, focus, options);
+      const job = await api.create(pending.url, options);
       navigate(jobHref(job.id));
     } catch (e) {
       setStartErr(errorText(e));
@@ -95,7 +95,7 @@ export function UrlForm({ blocked }: { blocked?: string | null }) {
     }
   }
 
-  // Pasting a YouTube link opens its details right away, to choose how it's cut.
+  // Pasting a YouTube link opens its details right away, to choose what is made.
   function onPaste(e: ClipboardEvent<HTMLInputElement>) {
     const pasted = e.clipboardData.getData("text");
     if (looksLikeVideoUrl(pasted) && !blocked) {
@@ -129,7 +129,7 @@ export function UrlForm({ blocked }: { blocked?: string | null }) {
           <ProgressBar value={p} active />
         </div>
         <p className="mt-2.5 min-h-5 px-1 text-sm text-faint">
-          {rate > 0 && p < 1 ? `${fmtBytes(rate)}/s · ${fmtEta(left) ?? ""} · ` : ""}Processing starts as soon as it's in. Keep this tab open.
+          {rate > 0 && p < 1 ? `${fmtBytes(rate)}/s · ${fmtEta(left) ?? ""} · ` : ""}Keep this tab open until it's in.
         </p>
       </div>
     );
@@ -166,14 +166,14 @@ export function UrlForm({ blocked }: { blocked?: string | null }) {
           disabled={busy}
           className="h-11 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-faint"
         />
-        <Button type="submit" loading={busy} disabled={!url.trim() || !!blocked} className="h-11 rounded-xl px-5">
-          {busy ? "Starting" : "Generate"}
+        <Button type="submit" loading={busy} disabled={!url.trim() || !!blocked} className="h-11 rounded-xl px-4 whitespace-nowrap sm:px-5">
+          {busy ? "Starting" : "Make shorts"}
           {!busy && <ArrowRight className="size-4" />}
         </Button>
       </form>
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-sm">
         <p className={cx("min-h-5 text-left", error ? "text-err" : "text-faint")}>
-          {error ?? blocked ?? (drag ? "Drop the video to upload it" : "Paste a link to see the video and choose how it's cut.")}
+          {error ?? blocked ?? (drag ? "Drop the video to upload it" : "")}
         </p>
         <button
           type="button"
