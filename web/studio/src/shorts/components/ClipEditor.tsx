@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { Copy, Crop } from "lucide-react";
 import { Modal, useToast } from "@kit/feedback";
 import { Button, Input, TextArea, Toggle } from "@kit/ui";
-import { api, sourceStart, type Clip, type ClipEdit } from "../api";
-import { copyText, cx, errorText, fmtTime } from "../lib";
+import { api, editorHref, sourceStart, type Clip, type ClipEdit } from "../api";
+import { copyText, cx, errorText, fmtTime, Link } from "../lib";
 
 const LIMITS = { title: 100, hook_text: 120, description: 4500 };
 /** YouTube cuts titles in the Shorts feed around here. */
@@ -130,10 +130,17 @@ export function ClipEditor({ jobId, clip, busy, onClose, onSaved }: {
           <p className="mt-1">{clip.reason}</p>
           <p className="mt-2 italic">“{clip.hook}”</p>
         </div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        {!clip.landscape && (
+          <Link to={editorHref(jobId, clip.id)} className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline">
+            <Crop className="size-3.5" /> Change the framing or length
+          </Link>
+        )}
         <button type="button" onClick={() => copy("Upload text", clip.upload_text)}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline">
           <Copy className="size-3.5" /> Copy everything for the upload form (saved version)
         </button>
+        </div>
       </form>
     </Modal>
   );

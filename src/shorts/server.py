@@ -15,7 +15,7 @@ from typing import Any, Literal
 import yaml
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from . import export as exporter
@@ -25,11 +25,11 @@ from common.paths import DATA_DIR, resolve
 from common.sysinfo import free_disk_gb
 
 from .channels import TEMPLATES, Channel, delete_channel, free_id, get_channel, list_channels, save_channel
-from .config import (LAYOUT_FILE, LAYOUT_KEYS, VIDEO_TYPES, Config, load_config, load_job_layout, load_job_options, save_local,
+from .config import (LAYOUT_FILE, LAYOUT_KEYS, VIDEO_TYPES, Config, job_plan, load_config, load_job_layout, load_job_options, save_local,
                      with_job_layout)
 from .models import Focus, Selection, Transcript, VideoMeta, load_json, save_json
 from common.progress import Hooks, Reporter
-from .stages import captions, compile, download, reframe, render, select, sources, transcribe
+from .stages import captions, compile, download, qa, reframe, render, script, select, sources, transcribe
 from common.runner import SerialRunner
 from common.lock import job_lock, lock_owner
 
@@ -39,7 +39,7 @@ UPLOADS = DATA_DIR / "shorts" / "uploads"
 AVATAR = DATA_DIR / "shorts" / "avatar.png"   # the channel card picture (Settings → Channel card)
 UPLOAD_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 
-JobStatus = Literal["queued", "running", "done", "failed", "interrupted"]
+JobStatus = Literal["queued", "running", "done", "failed", "interrupted", "waiting"]  # waiting: for Claude's scripts
 StageStatus = Literal["pending", "running", "done", "failed", "planned"]
 
 
@@ -558,6 +558,12 @@ class Worker:
                 self.store.update(job_id, stage="render", status="pending", progress=None, eta_s=None,
                                   message=None, started_at=None, finished_at=None)
                 self.submit(job_id)
+        except pipeline.WaitingForClaude as e:
+            for st in list(hooks._held):
+                hooks._release(st)
+            self.store.update(job_id, stage="select", status="pending", progress=None, eta_s=None, message=str(e))
+            self.store.update(job_id, status="waiting", stopping=False)
+            self._log(job_id, f"{e}. In Claude Code run: /make-shorts {job_id}", "ok", "select")
         except Exception as e:
             if job_id in self._cancel:  # stopped (the stop may surface wrapped in another error)
                 for st in list(hooks._held):
@@ -630,7 +636,8 @@ def _friendly(e: BaseException) -> str:
 
 # ---------------------------------------------------------------- API
 
-VideoType = Literal["gameplay", "talking", "podcast", "other"]
+VideoType = Literal["stream", "gameplay", "podcast", "talking", "other"]   # the last two: older projects
+ScriptFormat = Literal["moment", "story", "ranking"]
 CLIP_LENGTHS = {"short": (15.0, 35.0), "long": (30.0, 60.0)}  # None = the Settings range
 
 
@@ -642,6 +649,9 @@ class JobOptions(BaseModel):
     background: Literal["blur", "tweet"] | None = None
     clip_length: Literal["short", "long"] | None = None
     max_clips: int | None = None
+    formats: list[ScriptFormat] = []                  # which scripts to make; [] = the older picker
+    ranking_length: Literal["short", "long"] = "short"
+    writer: Literal["auto", "claude"] = "auto"        # who writes them: the free AI models or Claude Code
 
 
 class CreateJob(JobOptions):
@@ -661,15 +671,35 @@ def _options_file(o: JobOptions, cfg: Config) -> dict:
             o = o.model_copy(update={"video_type": ch.video_type})
     if o.video_type:
         data["video_type"] = o.video_type
-        data["screen_layout"] = (o.screen_layout or (cfg.reframe.screen_layout if cfg.reframe.screen_layout != "track"
+        data["screen_layout"] = ("split" if o.formats else o.screen_layout or (cfg.reframe.screen_layout if cfg.reframe.screen_layout != "track"
                                                      else "pip")) if o.video_type == "gameplay" else "track"
     if o.background:
         data["background"] = o.background
     if o.clip_length:
         data["min_clip_s"], data["max_clip_s"] = CLIP_LENGTHS[o.clip_length]
+    if o.formats:
+        data |= {"formats": list(dict.fromkeys(o.formats)), "ranking_length": o.ranking_length, "writer": o.writer}
     if o.max_clips:
         data["max_clips"] = min(max(int(o.max_clips), 1), 40)
     return data
+
+
+class PlanBody(BaseModel):
+    """Changed choices for a project (None = keep). Always writes the scripts again."""
+    video_type: Literal["stream", "gameplay", "podcast"] | None = None
+    formats: list[ScriptFormat] | None = None
+    ranking_length: Literal["short", "long"] | None = None
+    writer: Literal["auto", "claude"] | None = None
+    focus: str | None = None
+
+
+class ScriptBody(BaseModel):
+    clips: list[dict]
+    dry: bool = False                                 # only check them
+
+
+class NoteBody(BaseModel):
+    text: str
 
 
 class CreateCompilation(BaseModel):
@@ -706,6 +736,10 @@ class JobView(JobState):
     picked_focus: Focus | None = None  # the note the current picks were made with
     progress: float = 0.0          # 0-1, stages weighted by their typical share of the run
     channel: str | None = None     # the channel this project's shorts are for (None = made before channels)
+    video_type: str = "stream"
+    formats: list[str] = []        # [] = made before scripts
+    ranking_length: str = "short"
+    writer: str = "auto"
     server_time: str = ""          # lets the browser show elapsed times without clock skew
 
 
@@ -747,6 +781,7 @@ class FramingBody(BaseModel):
     keep_cam: bool = True     # facecam shots: the keys set only the gameplay window, the cam stays
     cam: FramingCam | None = None  # facecam frame (None = the automatic cam crop)
     split: FramingSplit | None = None  # window sizes of the cam-on-top layout (None = automatic)
+    background: Literal["blur", "white"] = "blur"  # around a picture that doesn't fill the screen
 
 
 class BulkReview(BaseModel):
@@ -815,7 +850,7 @@ def job_stats(d: Path) -> JobStats:
                   if f.suffix == ".mp4" and not f.name.endswith(".tmp.mp4")} if fin.is_dir() else set()
             st = JobStats(clips=len(sel.clips), approved=sum(reviews.get(i) == "approved" for i in ids),
                           rejected=sum(reviews.get(i) == "rejected" for i in ids), exported=len(ids & hd),
-                          clip_seconds=round(sum(c.duration for c in sel.clips), 1), picked_by=sel.source)
+                          clip_seconds=round(sum(qa.finished_s(d, c) for c in sel.clips), 1), picked_by=sel.source)
         except Exception:  # noqa: BLE001  (a half-written file: counts come next poll)
             pass
     _stats_cache[d.name] = (key, st)
@@ -830,6 +865,11 @@ def weighted_progress(stages: list[StageState]) -> float:
     got = sum(s.weight * (1.0 if s.status == "done" else (s.progress or 0) if s.status == "running" else 0)
               for s in real)
     return round(got / total, 4)
+
+
+def _qa_view(q: dict | None, file: str) -> dict | None:
+    """The check of this very render (an edited clip has none until it is checked again)."""
+    return {"verdict": q["verdict"], "issues": q["issues"]} if q and q.get("file") == file else None
 
 
 def _dir_size(p: Path) -> int:
@@ -895,7 +935,8 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         d = cfg.workspace() / job.id
         return JobView(**job.model_dump(), stats=job_stats(d), progress=weighted_progress(job.stages),
                        server_time=_now(), focus=select.load_focus(d), picked_focus=_picked_focus(d),
-                       channel=load_job_options(d).get("channel") or None)
+                       channel=load_job_options(d).get("channel") or None,
+                       **job_plan(d).model_dump(exclude={"take"}))
 
     def channel_stats() -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -931,7 +972,7 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         return {
             "styles": [
                 {"id": "viral", "label": "Viral", "blurb": "Fast and loud, like the big edit channels",
-                 "features": ["Zoom cuts every ~2 s", "Punch-in zooms", "Flashes and sound effects",
+                 "features": ["Slow zoom through every scene", "Punch-in zooms", "Smooth cuts",
                               "Slow-mo instant replay", "On-screen action notes", "Punchier colours"]},
                 {"id": "clean", "label": "Clean", "blurb": "Calm and readable, lets people talk",
                  "features": ["Word-by-word captions", "Face tracking", "No added effects"]},
@@ -1003,6 +1044,10 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         except download.DownloadError as e:
             raise HTTPException(422, str(e))
         existing = store.get(ref.id)
+        if existing and options and options.formats and existing.status not in ("queued", "running") \
+                and worker.current != ref.id:
+            opts = _options_file(options, cfg)
+            return replan(ref.id, {**load_job_options(ref.dir), **opts}, focus or None)
         if existing:
             if focus.strip() and not _same_focus_text(select.load_focus(ref.dir), focus, focus_mode):
                 select.save_focus(ref.dir, focus, focus_mode)
@@ -1056,11 +1101,15 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
                            screen_layout: Literal["split", "pip"] | None = None,
                            background: Literal["blur", "tweet"] | None = None,
                            clip_length: Literal["short", "long"] | None = None,
-                           max_clips: int | None = None, channel: str | None = None):
+                           max_clips: int | None = None, channel: str | None = None,
+                           formats: str = "", ranking_length: Literal["short", "long"] = "short",
+                           writer: Literal["auto", "claude"] = "auto"):
         """The browser streams a local video file as the request body; it is saved to data/shorts/uploads/
         (the job hard-links it, so no second copy on disk) and processed like a downloaded video."""
         options = JobOptions(video_type=video_type, screen_layout=screen_layout, background=background,
-                             clip_length=clip_length, max_clips=max_clips, channel=channel)
+                             clip_length=clip_length, max_clips=max_clips, channel=channel,
+                             formats=[f for f in formats.split(",") if f in script.FORMATS],
+                             ranking_length=ranking_length, writer=writer)
         name = Path(name).name
         suffix = Path(name).suffix.lower()
         if not name or name.startswith(".") or suffix not in UPLOAD_EXTS:
@@ -1173,20 +1222,25 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
         sel = load_json(Selection, d / select.OUT)
         reviews = _load_reviews(d)
         live = load_config(cfg_path)
+        checks = qa.load(d)
         meta = load_json(VideoMeta, d / download.META) if (d / download.META).exists() else None
         clips = []
         for c in sel.clips:
             f = render.clip_file(d, c, live)
             ready = (d / render.CLIPS_DIR / f).exists()
             hd = d / exporter.FINAL_DIR / render.clip_file(d, c, live, live.export)
-            clips.append({**c.model_dump(), "duration": round(c.duration, 2),
+            clips.append({**c.model_dump(), "duration": qa.finished_s(d, c),
+                          "format": c.format or ("story" if c.mode != "moment" else "moment"),
+                          "parts": c.parts or [{"start": a, "end": b, "beat": c.beats[k] if k < len(c.beats) else "",
+                                                "label": ""} for k, (a, b) in enumerate(c.segments or c.pieces)],
+                          "why": c.why or c.reason, "qa": _qa_view(checks.get(c.id), f),
                           "review": reviews.get(c.id), "ready": ready,
                           "url": f"/api/shorts/jobs/{job_id}/clips/{c.id}/video?v={f[-10:-4]}" if ready else None,
                           "thumb_url": f"/api/shorts/jobs/{job_id}/clips/{c.id}/thumb?v={f[-10:-4]}" if ready else None,
                           "final_url": f"/api/shorts/jobs/{job_id}/clips/{c.id}/final?v={hd.stem[-6:]}" if hd.exists() else None,
                           "upload_text": exporter.upload_text(c, meta) if meta else ""})
         return {"source": sel.source, "model": sel.model, "note": sel.note, "candidates": sel.candidates,
-                "rejected": sel.rejected, "clips": clips}
+                "rejected": sel.rejected, "clips": clips, "author": sel.author}
 
     @router.get("/jobs/{job_id}/clips/{clip_id}/video")
     def get_clip_video(job_id: str, clip_id: str):
@@ -1319,6 +1373,69 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
                              started_at=None, finished_at=None)
             worker.submit(job_id)
         return _layout_view(load_config(cfg_path), d)
+
+    def replan(job_id: str, opts: dict, focus: str | None) -> JobState:
+        """Save a project's choices and write its scripts again (the download and transcript are kept)."""
+        d = cfg.workspace() / job_id
+        before = script.plan_key(d)
+        (d / LAYOUT_FILE).write_text(json.dumps(opts, indent=1))
+        if focus is not None:
+            select.save_focus(d, focus)
+        if script.plan_key(d) == before:                 # nothing changed: a new take
+            (d / LAYOUT_FILE).write_text(json.dumps({**opts, "take": int(opts.get("take") or 0) + 1}, indent=1))
+        p = job_plan(d)
+        ulog(job_id, f"Make: {', '.join(p.formats)} · {p.video_type} · written by "
+             + ("Claude Code" if p.writer == "claude" else "the free AI"), stage="select")
+        if p.take:
+            shutil.rmtree(d / select.CACHE_DIR, ignore_errors=True)   # cached answers would give the same scripts
+        repick(job_id)
+        return store.get(job_id)
+
+    @router.put("/jobs/{job_id}/plan", response_model=JobView)
+    def set_plan(job_id: str, body: PlanBody):
+        job = _job_or_404(store, job_id)
+        idle_or_409(job, "change what to make")
+        if job.kind == "compilation":
+            raise HTTPException(409, "A compilation has a theme instead")
+        d = cfg.workspace() / job_id
+        ch = {k: v for k, v in body.model_dump(exclude={"focus"}).items() if v is not None}
+        opts = {**load_job_options(d), **ch}
+        if not opts.get("formats"):
+            raise HTTPException(422, "Choose at least one kind of short to make")
+        return view(replan(job_id, opts, body.focus))
+
+    @router.get("/jobs/{job_id}/brief", response_class=PlainTextResponse)
+    def get_brief(job_id: str):
+        """What Claude Code reads before it writes the scripts."""
+        _job_or_404(store, job_id)
+        d = cfg.workspace() / job_id
+        if not (d / transcribe.OUT).exists():
+            raise HTTPException(409, "Not transcribed yet")
+        return script.brief(d, load_json(VideoMeta, d / download.META), load_config(cfg_path))
+
+    @router.put("/jobs/{job_id}/script")
+    def put_script(job_id: str, body: ScriptBody):
+        """Scripts written by Claude Code. Checked first: with problems nothing is saved, they come back as text."""
+        job = _job_or_404(store, job_id)
+        idle_or_409(job, "save scripts")
+        d = cfg.workspace() / job_id
+        if not job_plan(d).formats or not (d / transcribe.OUT).exists():
+            raise HTTPException(409, "Choose what to make first (PUT plan), and let the transcript finish")
+        res = script.apply(d, load_json(VideoMeta, d / download.META), load_config(cfg_path), body.model_dump(),
+                           dry=body.dry)
+        if res["saved"]:
+            ulog(job_id, f"Claude: wrote {len(res['clips'])} scripts, rendering them now", "ok", "select")
+            for key in ("select", "sources", "reframe", "captions", "render"):
+                store.update(job_id, stage=key, status="pending", progress=None, eta_s=None, message=None,
+                             started_at=None, finished_at=None)
+            worker.submit(job_id)
+        return res
+
+    @router.post("/jobs/{job_id}/note", status_code=204)
+    def add_note(job_id: str, body: NoteBody):
+        """Claude Code says what it is doing (shown in the project's activity log)."""
+        _job_or_404(store, job_id)
+        ulog(job_id, "Claude: " + " ".join(body.text.split())[:300])
 
     def repick(job_id: str) -> None:
         d = cfg.workspace() / job_id
@@ -1629,7 +1746,8 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
             fr = editor.save_keys(d, meta, clip, live, [editor.framing.Key(**k.model_dump()) for k in body.keys],
                                   body.keep_cam,
                                   editor.framing.CamBox(**body.cam.model_dump()) if body.cam else None,
-                                  editor.framing.SplitSize(**body.split.model_dump()) if body.split else None)
+                                  editor.framing.SplitSize(**body.split.model_dump()) if body.split else None,
+                                  body.background)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         try:
@@ -1645,7 +1763,7 @@ def make_router(runner: SerialRunner, cfg_path: Path | None = None) -> APIRouter
             worker.rerender(job_id)
         return {"keys": [k.model_dump() for k in fr.keys], "keep_cam": fr.keep_cam,
                 "cam": fr.cam.model_dump() if fr.cam else None,
-                "split": fr.split.model_dump() if fr.split else None, "rerender": rerender}
+                "split": fr.split.model_dump() if fr.split else None, "background": fr.background, "rerender": rerender}
 
     @router.get("/jobs/{job_id}/clips/{clip_id}/trim")
     def get_trim(job_id: str, clip_id: str):

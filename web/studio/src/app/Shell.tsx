@@ -65,7 +65,7 @@ function NavLink({ item, active }: { item: (typeof NAV)[number]; active: boolean
         active ? "bg-surface-2 text-fg" : "text-muted hover:text-fg",
       )}
     >
-      {item.icon}
+      <span className="hidden min-[430px]:block">{item.icon}</span>
       {item.label}
     </Link>
   );

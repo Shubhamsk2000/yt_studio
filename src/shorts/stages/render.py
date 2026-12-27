@@ -9,6 +9,7 @@ sharpens lightly, burns in captions and muxes the audio:
   FIT           whole frame over a blurred copy of itself
   SPLIT         facecam + gameplay/screen: "pip" = gameplay full frame, cam in a top corner;
                 "split" = cam panel on top, the screen underneath (reframe.screen_layout)
+  DUO           two people, one above the other: two equal panels, each a locked crop of the source
 Pauses removed by the pacing step are skipped frame by frame (video) and with aselect (audio).
 Audio: high-pass + loudness normalisation to the Shorts level (two-pass for exports).
 
@@ -28,23 +29,22 @@ from pathlib import Path
 import numpy as np
 
 from ..config import AudioCfg, Config, ExportCfg, PreviewCfg, ReframeCfg, StyleCfg, with_job_layout
-from ..models import Clip, ReframePlan, Selection, Shot, VideoMeta, load_json
+from ..models import Clip, ReframePlan, Selection, Shot, Transcript, VideoMeta, load_json
 from common.progress import Reporter
 from common import ffmpeg
 from .captions import ass_path, refresh_clip
 from .pacing import edits_path, kept_duration, load_edits, load_fx, load_keep_h
 from .fx import FxPlan
-from common.paths import PROJECT_ROOT
 from .canvas import Canvas, canvas, canvas_key
-from . import framing
-from .reframe import (cam_box_crop, crop_to_aspect, pip_band, pip_geometry, plan_path, screen_band, screen_crop,
+from . import emoji, framing, smooth
+from .reframe import (cam_box_crop, crop_to_aspect, duo_keep, pip_band, pip_geometry, plan_path, screen_band, screen_crop,
                       screen_window, split_panel_frac)
 from .select import OUT as SELECTION
 from . import sources
 
 CLIPS_DIR = "clips"
+EMOJI_DIR = "emoji"
 FLASH_FADE_S = 0.03
-SFX_DIR = PROJECT_ROOT / "assets" / "sfx"
 SEGMENT_GAP_S = 1.5   # kept parts further apart than this are decoded separately (stories skip minutes)
 ZOOM_CENTER_Y = 0.45  # zoom cuts / punch-ins push in slightly above the middle (faces)
 RenderCfg = PreviewCfg | ExportCfg
@@ -61,7 +61,7 @@ def clip_file(job_dir: Path, clip: Clip, cfg: Config, rs: RenderCfg | None = Non
     parts = [round(clip.start, 3), round(clip.end, 3), rs.model_dump(mode="json"),
              cfg.audio.model_dump(), _digest(plan_path(job_dir, clip)), _digest(ass_path(job_dir, clip)),
              _digest(edits_path(job_dir, clip)), cfg.reframe.model_dump(mode="json"),
-             canvas_key(cfg, clip), cfg.style.model_dump(), "v7"]
+             canvas_key(cfg, clip), cfg.style.model_dump(), "v8"]
     fr = framing.framing_path(job_dir, clip)
     if fr.exists():  # only clips framed in the editor: every other preview and HD file keeps its name
         parts.append(_digest(fr))
@@ -131,6 +131,10 @@ def render_clip(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config, rs: Render
     plan = framing.load_plan(job_dir, c, cfg, meta)
     if plan is not None:
         plan = plan.model_copy(update={"keep_h": load_keep_h(job_dir, c)})
+    if c.landscape:  # a long ranking video: 16:9, the whole frame
+        rs = rs.model_copy(update={"width": max(rs.width, rs.height), "height": min(rs.width, rs.height)})
+        if plan is not None:
+            plan = plan.model_copy(update={"shots": [Shot(start=0, end=plan.n_frames, mode="center", x=[0.5])]})
     cv = canvas(cfg, rs.width, rs.height, c, job_dir)
     keep, flash = load_edits(job_dir, c)
     keep = keep if cfg.pacing.enabled or c.pieces else None  # a story's pieces are its content, not pacing
@@ -138,13 +142,27 @@ def render_clip(job_dir: Path, meta: VideoMeta, c: Clip, cfg: Config, rs: Render
     fx = FxPlan.from_dict(fxd) if fxd else None
     src, lc = sources.resolve(job_dir, meta, c, cfg)  # the clip's own video file, on that file's timeline
     measured = None
-    if two_pass_loudness:
-        on_progress(0.0)
-        measured = measure_loudness(src, lc, keep, cfg.audio, flash, fx, cfg.style)
+    rc = framing.with_background(cfg.reframe, framing.load(job_dir, c))
     tmp = dst.with_name(dst.stem + ".tmp.mp4")
-    _render(src, tmp, lc, meta, rs, plan, cfg.reframe, cfg.audio, keep, ass, measured, on_progress, flash, cv,
-            fx, cfg.style)
+    wav = dst.with_name(dst.stem + ".tmp.wav")
+    try:
+        sound = smooth.build(src, lc, c, keep, job_dir / "audio.wav", _spoken(job_dir), wav)
+        if two_pass_loudness:
+            on_progress(0.0)
+            measured = measure_loudness(src, lc, keep, cfg.audio, flash, fx, cfg.style, sound)
+        _render(src, tmp, lc, meta, rs, plan, rc, cfg.audio, keep, ass, measured, on_progress, flash, cv,
+                fx, cfg.style, sound)
+    finally:
+        wav.unlink(missing_ok=True)
     tmp.replace(dst)
+
+
+def _spoken(job_dir: Path) -> list[tuple[float, float]]:
+    """When every word of the video is said (the sound may not run into one that was cut away)."""
+    p = job_dir / "transcript.json"
+    if not p.exists():
+        return []
+    return sorted((w.start, w.end) for s in load_json(Transcript, p).sentences for w in s.words)
 
 
 # ---------------------------------------------------------------- audio
@@ -162,29 +180,18 @@ def _pre_audio_filters(keep: list[tuple[float, float]] | None, ac: AudioCfg) -> 
     return f
 
 
-def _sfx(fx: FxPlan | None, st: StyleCfg | None) -> list[tuple[Path, float, float]]:
-    """(file, output second, volume) of every sound effect the plan asks for and that exists."""
-    if fx is None or st is None or not st.sfx:
-        return []
-    out = []
-    for name, times, vol in (("whoosh", fx.whooshes, 1.0), ("hit", fx.hits, 1.0), ("pop", fx.pops, 0.7)):
-        f = SFX_DIR / f"{name}.wav"
-        if f.exists():
-            out += [(f, t, st.sfx_volume * vol) for t in times]
-    return out
-
-
 def _audio_graph(src: Path, c: Clip, keep, flash, ac: AudioCfg, tail: list[str],
-                 in0: int, fx: FxPlan | None = None, st: StyleCfg | None = None) -> tuple[list[str], list[str]]:
+                 in0: int, fx: FxPlan | None = None, st: StyleCfg | None = None,
+                 sound: Path | None = None) -> tuple[list[str], list[str]]:
     """ffmpeg input args and audio filter args for a clip. in0 = index the first audio input will get.
     With a cold open, the payoff snippet is decoded as its own input and concatenated before the (edited) clip.
-    With effects: the slowed replay is appended and the sound effects are mixed in at their times."""
-    pre = _pre_audio_filters(keep, ac)
-    inputs = ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(src)]
-    sfx = _sfx(fx, st)
+    With effects: the slowed replay is appended. sound = the kept parts already joined (smooth.build)."""
+    pre = _pre_audio_filters(None if sound else keep, ac)
+    main = ["-i", str(sound.resolve())] if sound else ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(src)]
+    inputs = main
     replay = fx.replay if fx is not None else None
-    if sfx or replay:
-        return _fx_audio_graph(src, c, pre, flash, ac, tail, in0, fx, sfx)
+    if replay:
+        return _fx_audio_graph(src, c, pre, flash, ac, tail, in0, fx, main)
     if not flash:
         return inputs, ["-map", f"{in0}:a:0?", "-af", ",".join([*pre, *tail])]
     fa, fb = flash
@@ -202,7 +209,7 @@ NORM = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
 
 def _fx_audio_graph(src: Path, c: Clip, pre: list[str], flash, ac: AudioCfg, tail: list[str], in0: int,
-                    fx: FxPlan, sfx: list[tuple[Path, float, float]]) -> tuple[list[str], list[str]]:
+                    fx: FxPlan, main: list[str]) -> tuple[list[str], list[str]]:
     hp = [f"highpass=f={ac.highpass_hz}"] if ac.highpass_hz > 0 else []
     inputs: list[str] = []
     graph: list[str] = []
@@ -215,7 +222,7 @@ def _fx_audio_graph(src: Path, c: Clip, pre: list[str], flash, ac: AudioCfg, tai
         graph.append(f"[{k}:a:0]{','.join([*hp, f'afade=t=in:d={fd:.3f}', f'afade=t=out:st={fb - fa - fd:.3f}:d={fd:.3f}'])},{NORM}[fl]")
         seq.append("[fl]")
         k += 1
-    inputs += ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(src)]
+    inputs += main
     graph.append(f"[{k}:a:0]{','.join(pre) or 'anull'},{NORM}[mn]")
     seq.append("[mn]")
     k += 1
@@ -233,26 +240,15 @@ def _fx_audio_graph(src: Path, c: Clip, pre: list[str], flash, ac: AudioCfg, tai
         graph.append(f"{''.join(seq)}concat=n={len(seq)}:v=0:a=1[voice]")
     else:
         graph.append("[mn]anull[voice]")
-    labels = []
-    for n, (f, t, vol) in enumerate(sfx):
-        inputs += ["-i", str(f)]
-        ms = max(0, round(t * 1000))
-        graph.append(f"[{k}:a:0]{NORM},volume={vol:.3f},adelay={ms}|{ms}[s{n}]")
-        labels.append(f"[s{n}]")
-        k += 1
-    out = "[voice]"
-    if labels:
-        graph.append(f"[voice]{''.join(labels)}amix=inputs={len(labels) + 1}:duration=first:normalize=0[mix]")
-        out = "[mix]"
-    graph.append(f"{out}{','.join(tail)}[aout]")
+    graph.append(f"[voice]{','.join(tail)}[aout]")
     return inputs, ["-filter_complex", ";".join(graph), "-map", "[aout]"]
 
 
 def measure_loudness(src: Path, c: Clip, keep, ac: AudioCfg, flash=None, fx: FxPlan | None = None,
-                     st: StyleCfg | None = None) -> dict | None:
+                     st: StyleCfg | None = None, sound: Path | None = None) -> dict | None:
     """First loudnorm pass: measure the clip so the second pass can normalise linearly (no pumping)."""
     tail = [f"loudnorm=I={ac.loudness_lufs}:TP={ac.true_peak}:LRA=11:print_format=json"]
-    inputs, af = _audio_graph(src.resolve(), c, keep, flash, ac, tail, in0=0, fx=fx, st=st)
+    inputs, af = _audio_graph(src.resolve(), c, keep, flash, ac, tail, in0=0, fx=fx, st=st, sound=sound)
     proc = subprocess.run(
         [ffmpeg.require("ffmpeg"), "-hide_banner", "-nostdin", *inputs, "-vn", *af, "-f", "null", "-"],
         capture_output=True, text=True,
@@ -312,13 +308,18 @@ def decode_ranges(keep, dur: float, gap: float = SEGMENT_GAP_S) -> list[tuple[fl
 
 
 class FxDraw:
-    """Applies the edit effects to composed output frames: zoom (cuts + punch-ins) and white flashes."""
+    """Applies the edit effects to composed output frames: the slow zoom, punch-ins and soft cuts."""
 
     def __init__(self, fx: FxPlan | None, out_fps: float, cv2):
         self.fx, self.fps, self.cv2 = fx, out_fps, cv2
         self.n = 0  # output frames written so far
+        self.prev: np.ndarray | None = None  # the last picture, and the one that melts away after a cut
+        self.held: np.ndarray | None = None
+        self.cut = -1
 
-    def __call__(self, out: np.ndarray, t: float | None = None, zoom: float | None = None) -> np.ndarray:
+    def __call__(self, out: np.ndarray, t: float | None = None, zoom: float | None = None,
+                 band: tuple[int, int] | None = None) -> np.ndarray:
+        """band = (top, height) of a picture that doesn't fill the screen: only it is zoomed, its frame stays."""
         fx = self.fx
         t = self.n / self.fps if t is None else t
         self.n += 1
@@ -326,19 +327,26 @@ class FxDraw:
             return out
         z = fx.zoom_at(t) if zoom is None else zoom
         if z > 1.001:
-            out = zoom_frame(out, z, self.cv2)
-        a = fx.flash_at(t)
-        if a > 0.01:
-            out = (out.astype(np.float32) * (1 - a) + 255 * a).astype(np.uint8)
+            if band:
+                y, h = band
+                out[y:y + h] = zoom_frame(out[y:y + h], z, self.cv2)
+            else:
+                out = zoom_frame(out, z, self.cv2)
+        if fx.blends:
+            k, a = fx.blend_at(t)
+            if k >= 0 and k != self.cut:
+                self.cut, self.held = k, self.prev
+            if a > 0.01 and self.held is not None:
+                out = self.cv2.addWeighted(self.held, a, out, 1 - a, 0)
+            self.prev = out
         return out
 
 
 def zoom_frame(img: np.ndarray, z: float, cv2) -> np.ndarray:
+    """Enlarged around a fixed point, in fractions of a pixel: a slow zoom must not shake."""
     h, w = img.shape[:2]
-    cw, ch = max(2, round(w / z)), max(2, round(h / z))
-    x0 = (w - cw) // 2
-    y0 = int(np.clip(round(ZOOM_CENTER_Y * h - ch / 2), 0, h - ch))
-    return cv2.resize(img[y0:y0 + ch, x0:x0 + cw], (w, h), interpolation=cv2.INTER_LINEAR)
+    m = np.float32([[z, 0, (1 - z) * w / 2], [0, z, (1 - z) * h * ZOOM_CENTER_Y]])
+    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
 def replay_frame(img: np.ndarray, cv2) -> np.ndarray:
@@ -354,7 +362,8 @@ def replay_frame(img: np.ndarray, cv2) -> np.ndarray:
 
 def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan: ReframePlan | None,
             rc: ReframeCfg, ac: AudioCfg, keep, ass: Path | None, measured: dict | None, on_progress,
-            flash=None, cv: Canvas | None = None, fx: FxPlan | None = None, st: StyleCfg | None = None) -> None:
+            flash=None, cv: Canvas | None = None, fx: FxPlan | None = None, st: StyleCfg | None = None,
+            sound: Path | None = None) -> None:
     import cv2
 
     out_w, out_h = rs.width, rs.height
@@ -389,11 +398,11 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
         vf.append(f"subtitles=filename={ass.name}")  # run from the captions dir: no path escaping
     err = tempfile.TemporaryFile()
     a_inputs, a_filters = _audio_graph(src.resolve(), c, keep, flash, ac,
-                                       _audio_tail(c, keep, flash, ac, measured, fx), in0=1, fx=fx, st=st)
+                                       _audio_tail(c, keep, flash, ac, measured, fx), in0=1, fx=fx, st=st, sound=sound)
     enc = subprocess.Popen(
         [ff, "-hide_banner", "-loglevel", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", f"{out_fps:.5f}", "-i", "pipe:0",
-         *a_inputs, "-map", "0:v", *a_filters, "-vf", ",".join(vf),
+         *a_inputs, "-map", "0:v", *a_filters, "-vf", emoji.overlays(ass, vf, out_h, ass.parent.parent / EMOJI_DIR) if ass else ",".join(vf),
          *_audio_codec(rs.audio_bitrate), *_video_args(rs), "-shortest", str(tmp.resolve())],
         stdin=subprocess.PIPE, stderr=err, cwd=ass.parent if ass else None,
     )
@@ -444,7 +453,9 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
                         ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 90])
                         if ok:
                             replay_buf.append(jpg)
-                    out = fxd(out)
+                    band = None if draw.cv.framed else picture_band(
+                        plan.shot_at(i) if plan else None, i, meta.width, meta.height * draw.keep_h, out_w, out_h, rc)
+                    out = fxd(out, band=band)
                     enc.stdin.write(np.ascontiguousarray(out).tobytes())
                 i += step
                 done_frames += step
@@ -459,6 +470,14 @@ def _render(src: Path, tmp: Path, c: Clip, meta: VideoMeta, rs: RenderCfg, plan:
                 enc.stdin.write(np.ascontiguousarray(out).tobytes())
         enc.stdin.close()
         enc.wait()
+    except BrokenPipeError:
+        # the encoder stops by itself when the sound ends (-shortest), maybe a few frames before the last picture;
+        # any earlier it failed, and its own message below says why
+        dec.kill()
+        enc.wait()
+        if enc.returncode == 0 and done_frames < n_est - 0.5 * meta.fps:
+            raise ffmpeg.FFmpegError(f"the encoder stopped at {done_frames / meta.fps:.1f} s of "
+                                     f"{n_est / meta.fps:.1f} s") from None
     except BaseException:
         enc.kill()
         dec.kill()
@@ -491,6 +510,8 @@ def compose(frame: np.ndarray, shot: Shot | None, i: int, out_w: int, out_h: int
         if rc.screen_layout == "pip":
             return compose_pip(frame, shot, out_w, out_h, rc, cv2, interp, i)
         return compose_split(frame, shot, out_w, out_h, meta, rc, cv2, interp, i)
+    if shot is not None and shot.mode == "duo" and len(shot.cams) == 2:
+        return compose_duo(frame, shot, out_w, out_h, cv2, interp)
     x = 0.5
     if shot is not None and shot.x:
         x = shot.x[min(max(i - shot.start, 0), len(shot.x) - 1)]
@@ -511,6 +532,20 @@ def wide_band(a: float, out_w: int, out_h: int, rc: ReframeCfg) -> tuple[int, in
     return int(np.clip(round(rc.fit_y * out_h - h / 2), 0, out_h - h)), h
 
 
+def picture_band(shot: Shot | None, i: int, src_w: int, src_h: float, out_w: int, out_h: int, rc: ReframeCfg
+                 ) -> tuple[int, int] | None:
+    """(top, height) px of a picture that leaves room above and below it, None when it fills the screen."""
+    if shot is None:
+        return None
+    if shot.mode == "fit":
+        a = src_w / src_h
+    elif shot.a and not (shot.mode == "split" and shot.cams) and shot.mode != "duo":
+        a = min(shot.a[min(max(i - shot.start, 0), len(shot.a) - 1)], src_w / src_h)
+    else:
+        return None
+    return wide_band(a, out_w, out_h, rc) if a > out_w / out_h * 1.01 else None
+
+
 def compose_wide(frame: np.ndarray, x: float, a: float, out_w: int, out_h: int, rc: ReframeCfg, cv2,
                  interp=None) -> np.ndarray:
     """A full-height window of shape `a` centred on x, at full output width over a blurred copy of the frame."""
@@ -525,7 +560,9 @@ def compose_wide(frame: np.ndarray, x: float, a: float, out_w: int, out_h: int, 
 
 
 def blurred_bg(frame: np.ndarray, out_w: int, out_h: int, rc: ReframeCfg, cv2) -> np.ndarray:
-    """Centre region of the frame with the output's shape, blurred (cheaply, at 1/8 size) and dimmed."""
+    """Centre region of the frame with the output's shape, blurred (cheaply, at 1/8 size) and dimmed; or white."""
+    if rc.background == "white":
+        return np.full((out_h, out_w, 3), 255, np.uint8)
     h, w = frame.shape[:2]
     bw = min(w, round(h * out_w / out_h))
     bh = min(h, round(bw * out_h / out_w))
@@ -559,6 +596,10 @@ class Framer:
 
     def __call__(self, frame: np.ndarray, shot: Shot | None, i: int) -> np.ndarray:
         cv = self.cv
+        if shot is not None and shot.mode == "duo" and self.keep_h < 1:  # its crops are fractions of the whole frame
+            k = max(2, round(frame.shape[0] * self.keep_h)) / frame.shape[0]
+            shot = shot.model_copy(update={"cams": [[x0, y0 / k, x1, y1 / k]
+                                                    for x0, y0, x1, y1 in duo_keep(shot.cams, k)]})
         # the source's own captions along the bottom are cut off (a facecam layout has its own crops: left alone)
         if self.keep_h < 1 and not (shot is not None and shot.mode == "split" and shot.cams
                                     and self.rc.screen_layout != "track"):
@@ -572,6 +613,26 @@ class Framer:
             sl, inv, pre = self.card
             out[sl] = ((out[sl].astype(np.uint16) * inv + pre + 127) // 255).astype(np.uint8)
         return out
+
+
+DUO_LINE = 6                 # px between the two panels, on a 1920-high canvas
+DUO_LINE_BGR = (18, 18, 18)
+
+
+def compose_duo(frame: np.ndarray, shot: Shot, out_w: int, out_h: int, cv2, interp=None) -> np.ndarray:
+    """Two people, one above the other: two equal panels with a thin dark line between them."""
+    sh, sw = frame.shape[:2]
+    out = np.empty((out_h, out_w, 3), np.uint8)
+    top_h = out_h // 2
+    for (x0, y0, x1, y1), a, h in zip(shot.cams, (0, top_h), (top_h, out_h - top_h)):
+        # the crop has the panel's shape already, except in a tweet card's window: trimmed there, eyes kept
+        l, t, r, b = crop_to_aspect(x0 * sw, y0 * sh, x1 * sw, y1 * sh, out_w / h, 0.5, 0.45)
+        l, t = int(round(l)), int(round(t))
+        r, b = min(sw, max(l + 2, int(round(r)))), min(sh, max(t + 2, int(round(b))))
+        out[a:a + h] = _resize(frame[t:b, l:r], out_w, h, cv2, interp)
+    line = max(1, round(DUO_LINE * out_h / 1920 / 2))
+    out[top_h - line:top_h + line] = DUO_LINE_BGR
+    return out
 
 
 def compose_fit(frame: np.ndarray, out_w: int, out_h: int, rc: ReframeCfg, cv2, interp=None) -> np.ndarray:
@@ -818,7 +879,7 @@ def render_debug(src: Path, dst: Path, c: Clip, meta: VideoMeta, plan: ReframePl
          "-pix_fmt", "yuv420p", str(dst)], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     samples = {s.f: s for s in plan.samples}
     cw = crop_width(meta.width, meta.height) * w
-    colors = {"track": (80, 220, 80), "fit": (255, 160, 60), "center": (60, 160, 255), "split": (220, 80, 220)}
+    colors = {"track": (80, 220, 80), "fit": (255, 160, 60), "center": (60, 160, 255), "split": (220, 80, 220), "duo": (220, 220, 80)}
     last = None
     i = 0
     try:
@@ -834,7 +895,7 @@ def render_debug(src: Path, dst: Path, c: Clip, meta: VideoMeta, plan: ReframePl
             col = colors.get(shot.mode, (255, 255, 255))
             if shot.mode == "fit":
                 cv2.rectangle(frame, (1, 1), (w - 2, h - 2), col, 3)
-            elif shot.mode == "split":
+            elif shot.mode in ("split", "duo"):
                 for x0, y0, x1, y1 in shot.cams:
                     cv2.rectangle(frame, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)), col, 3)
             else:

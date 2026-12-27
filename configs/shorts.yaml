@@ -114,7 +114,7 @@ reframe:                    # 16:9 -> 9:16, shot by shot
   cut_threshold: 0.25       # camera-cut sensitivity (lower = more cuts)
   static_tolerance: 0.05    # subject moves less than this -> locked crop, no motion
   max_speed: 0.5            # max crop pan, frame widths per second
-  fit_y: 0.42               # FIT shots: where the full frame sits (keeps captions clear)
+  fit_y: 0.5                # a picture that doesn't fill the screen sits in the middle
   screen_layout: split      # facecam over gameplay: "split" = cam panel on top (stacked), gameplay fills the rest;
                             # "pip" = gameplay fills the frame, cam in a top corner; "track" = ignore the cam box
   split_cam_min: 0.20       # stacked: cam panel height, fraction of the frame (sized to the cam's shape in between;

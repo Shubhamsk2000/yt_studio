@@ -13,6 +13,8 @@ def _is_fragment(prev: str, text: str) -> bool:
         return True
     if text[:1] == "-" and text[1:2].isalnum() and prev[-1:].isalnum():   # "Spider" + "-Man", "semi" + "-trucks"
         return True
+    if prev.lower() == "y" and text.lower().startswith("'all"):   # "y" + "'all"
+        return True
     return text[:1] == "%" or text.lower() in {"'s", "'t", "'re", "'ve", "'ll", "'d", "'m"}
 
 

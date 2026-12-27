@@ -169,7 +169,7 @@ Then for each candidate:
      3-7 words that do it instead. If something is missing for a cold viewer, the text SUPPLIES it: name the
      setup and the stakes plainly ("His $40K car, dropped from a helicopter", "$100K if he beats a pro").
      Only when nothing is missing may it tease instead ("Nobody expected this ending"). Not a spoiler of the
-     payoff, no emojis, no hashtags, and never a copy of the title: the title is read before the clip, the text is
+     payoff, one fitting emoji at the end, no hashtags, and never a copy of the title: the title is read before the clip, the text is
      read over its first seconds, so they do different jobs.
    - loops: true if the last line of the final clip sets up or echoes its first line (a question the opening
      answers, the same object or stakes), so the Short replays without a seam. When nothing is lost, prefer the

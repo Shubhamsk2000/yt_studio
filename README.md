@@ -11,10 +11,14 @@ flowchart LR
     e --> f["Captions<br/>and effects"] --> g["Previews"] --> h{"You approve"} --> i["HD export"]
 ```
 
+**New here, or not sure what to do? Read [How it works and what you do](docs/HOW_IT_WORKS.md)**: two flowcharts, the steps
+for each video, and when Claude Code has to be open.
+
 ## Documentation
 
 | Read this | For |
 |---|---|
+| [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) | **Start here**: flowcharts and what you have to do |
 | This page | Setup and what the studio can do |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, with flow diagrams, and where to change things |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Commands, project files, settings, API, code map, troubleshooting |
@@ -42,18 +46,25 @@ cd web && npm install --cache ../.cache/npm && npm run build && cd ..
 
 Deploying to AWS and updating it after code changes: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
-- **Projects**: paste a link or upload a file. Optionally **tell the AI what to look for** ("every time they talk
+- **New project**: paste a link or upload a file and make three choices.
+  - **Kind of video**: stream / vlog, gameplay + facecam, or podcast (two people are stacked when the vertical frame
+    can't hold both).
+  - **What to make**: *One big moment* (one scene, 30-60 s), *Story cut* (hook, action, payoff from several shots,
+    30-60 s), *Ranking* (a countdown; a short, or a 2-4 min 16:9 video).
+  - **Who writes the script**: the free AI models, or **Claude Code**. With Claude the project stops at "Waiting for
+    Claude"; run `/make-shorts <project id>` in Claude Code and follow it on the project page. `/make-shorts <link>`
+    does all of it from the start.
+
+  Every preview gets a **quality check** (length, leftover source captions, cut faces, empty or blurry picture).
+- **Focus** (optional): **tell the AI what to look for** ("every time they talk
   about money"): *These first* picks those moments first plus the other strong ones, *Only these* picks just them
-  (if nothing matches you still get the best moments). Matching clips get a **Focus** badge and filter. The note can
-  be changed on the project page and the moments picked again (the transcript is reused). Totals across all projects (clips, to review, approved, exported,
-  disk), search, filter (processing / to review / ready / failed) and sort.
+  (if nothing matches you still get the best moments). The note can
+  be changed on the project page and the moments picked again (the transcript is reused).
 - **Project page**: weighted overall progress with elapsed time and the current step's time left, **Stop** (finished
   steps are kept, Resume continues), Retry, **Re-render** with the current settings, delete (optionally with the
-  exported files). Clips can be filtered, sorted (score, hook, most replayed, length, order in the video), approved in
-  bulk, and edited: title, on-screen hook, banner on/off, description and hashtags (on-screen changes re-render just
-  that preview). Copy the upload text, export HD one by one or all approved, cancel an export, download every HD clip
-  as one `.zip`. Keyboard on a focused clip: <kbd>A</kbd> approve, <kbd>X</kbd> reject, <kbd>E</kbd> edit,
-  <kbd>Enter</kbd> open the editor.
+  exported files). Clips are grouped by format with their
+  quality check. Approve or reject, edit title, hook, description and hashtags, export one or all approved, download
+  all as one `.zip`. **Make again** changes the three choices. Rare settings are under **Advanced**.
 - **Clip editor** (click a preview): the full 16:9 clip with the window that becomes the short drawn on top, next to
   a live 9:16 preview. Drag the window to move it, drag its edges to make it wider (9:16 fills the screen; 3:4,
   13:16, 1:1 ... up to the whole 16:9 frame are shown full-width over a blurred copy of the video). Every change is a
@@ -73,6 +84,13 @@ Deploying to AWS and updating it after code changes: **[docs/DEPLOY.md](docs/DEP
 
 Heavy work runs through one background queue (one task at a time: the pipeline is CPU and RAM bound); the nav shows
 what is running. `shorts serve` starts the same Studio.
+
+## Shorts written by Claude Code
+
+`/make-shorts` is a skill in [.claude/skills/make-shorts](.claude/skills/make-shorts/SKILL.md). The studio does the
+free work (download, transcript, a shortlist by the free AI, framing, captions, render, quality check); Claude reads one
+short brief, writes the scripts and looks at the finished shorts. The rules both writers follow are in
+[configs/script_rules.md](configs/script_rules.md): change them there, no code needed.
 
 ## Headless
 
@@ -105,8 +123,8 @@ A new project is made for a channel (New project dialog), and the channel decide
   Story channels also get up to 2 **mix** shorts per video (`mix_max` in `src/shorts/config.py`, 0 = none): 4-6
   different moments from all over the video, numbered on screen ("#1 CURSED PICTURES"). They need at least 4 stories.
   A mix can be edited like any clip, except that it can't be trimmed.
-- **style**: `clean` (plain cut) or `viral` (action notes like `*TIPS $1,000*`, zoom cuts, punch-ins, flashes on
-  beat changes, whoosh/hit/pop sound effects, a slow-motion instant replay, punchier colours, the channel handle)
+- **style**: `clean` (plain cut) or `viral` (action notes like `*TIPS $1,000*`, slow zoom, punch-ins, soft cuts on
+  beat changes, a slow-motion instant replay, punchier colours, the channel handle)
 - **niche, creators, title style, example titles, hashtags**: told to the AI when it picks and titles shorts
 - **settings**: any `configs/shorts.yaml` section, overridden for this channel's projects only (e.g. loudness,
   caption font)
@@ -116,7 +134,7 @@ Transcription is English only for now: a channel's language setting is saved but
 Adding a channel (gameplay, Hindi podcasts, ...) is adding a file; projects list and filter by channel.
 Story shorts are checked by a video model (Gemini watches each condensed cut at 1 fps / 240p) which places the
 action notes on what really happens and picks the replay moment; without it the notes come from the transcript.
-Sound effects are generated by `scripts/make_sfx.py` (ours, no licence needed). The channel analysis and the
+No sound effects are added. Add music in YouTube when uploading. The channel analysis and the
 plan behind this are in [docs/VIRAL_PLAN.md](docs/VIRAL_PLAN.md).
 
 ## Compilations
@@ -129,7 +147,7 @@ moments") and pick a channel. You get one Short made of 4–6 moments from every
    (setup, punchline, reaction) and puts them in order: a **countdown** (`#5 … #1`, the best last) or a **montage**.
 2. **Join moments**: each stretch is cut from its project's clip video (fetched again if it's gone), evened out
    (1080p, frame rate, loudness) and joined into one `source.mp4` with its transcript lines.
-3. Then the usual reframe, captions and render. The channel's edit style applies, with a flash and whoosh at every
+3. Then the usual reframe, captions and render. The channel's edit style applies, with a soft cut at every
    moment change. Moments that all come from one kind of video keep its layout (e.g. the facecam on top).
 
 The project page shows the theme and where each moment comes from; **Edit** changes the theme, format or count and

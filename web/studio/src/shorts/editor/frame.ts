@@ -9,6 +9,7 @@ export type Win = {
   kind: "crop" | "wide" | "fit" | "split";
   manual: boolean;    // set in the editor (else the automatic framing)
   follow: boolean;    // x comes from the automatic path (a key without x)
+  duo?: number[][];   // two people stacked: the source crop of the top and the bottom panel
   cam?: CamView;      // kind "split": the facecam layout is drawn, the window is its gameplay part
 };
 
@@ -80,6 +81,8 @@ export function autoWin(d: EditorData, f: number): Win {
       ? { x: cv.screen_x, a: cv.screen_a, kind: "split", manual: false, follow: false, cam: cv }
       : { x: 0.5, a: FILL, kind: "split", manual: false, follow: false };
   }
+  if (s.mode === "duo" && s.cams.length === 2)
+    return { x: 0.5, a: FILL, kind: "split", manual: false, follow: false, duo: s.cams };
   return { x: autoX(s, f), a: FILL, kind: "crop", manual: false, follow: false };
 }
 
@@ -270,6 +273,7 @@ export const modeLabel: Record<EditorShot["mode"], string> = {
   track: "Face tracking",
   center: "Centre crop",
   fit: "Whole frame",
+  duo: "Two people, one above the other",
   split: "Facecam layout",
   manual: "Manual",
 };

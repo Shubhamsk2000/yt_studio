@@ -18,6 +18,7 @@ from ..text import merge_fragments
 from ..models import Clip, ReframePlan, Selection, Transcript, VideoMeta, load_json
 from common.progress import Reporter
 from . import fx as fxmod
+from . import emoji
 from . import mix, pacing
 from .canvas import canvas
 from . import framing
@@ -30,6 +31,11 @@ CAPTIONS_DIR = "captions"
 # facecam seam, so nothing else is drawn there)
 RANK_SIZE, RANK_COLOR, RANK_X, RANK_Y = 130, "#FFE500", 44, 0.1
 W, H = 1080, 1920
+# a script's ranking: "1. LABEL" rows under the title, filled in as the countdown goes
+LIST_X, LIST_Y, LIST_STEP, LIST_SIZE = 56, 0.215, 78, 58
+RANK_COLORS = ["#FFD84D", "#E5E9F0", "#FFA564"]     # gold, silver, bronze; the rest white
+LAND_W, LAND_H = 1920, 1080                         # a long ranking video
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF]+")  # the caption font has none: boxes
 
 
 @dataclass
@@ -110,9 +116,11 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
     lead = flash[1] - flash[0] if flash else 0.0   # the cold open plays before the clip's own timeline
 
     words = edit_words(clip_words(t, c, cc), keep, c.duration, cc, lead)
-    fx = fxmod.plan(c, keep, lead, cfg.style, [w.start for w in words])
+    fx = fxmod.plan(c, keep, lead, cfg.style)
     keep_h = source_keep(job_dir, cfg, meta, c)
     pacing.save_edits(job_dir, c, keep, flash, fx.to_dict() if fx.active else None, keep_h)
+    if c.landscape:  # 16:9: ordinary subtitle lines
+        cc = cc.model_copy(update={"max_words": 6, "max_chars": 34})
     lines = build_lines(words, cc) if cc.enabled else []
     hook = hook_text(c) if cfg.hook.enabled and (c.show_hook or not cfg.hook.auto) else ""
     if cv.framed:
@@ -125,6 +133,13 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
     plan, seam, line_y = _placer(job_dir, cfg, meta, c, keep, lead, keep_h)
     line_y = clear_of_notes(line_y, fx.actions, cfg.style, cc)
 
+    if c.landscape:
+        text = landscape_ass(lines, cc, cfg.hook, c, fx, cfg.style)
+        if not p.exists() or p.read_text() != text:
+            p.write_text(text)
+        return keep, flash, len(lines)
+    if c.format == "ranking":  # the title stays up with the list under it
+        hook = ""
     hook_min_y = None
     if hook and plan is not None:  # keep the hook clear of the facecam (corner or top panel) while it shows
         spans = [(0, int(pacing.unmap(min(cfg.hook.duration_s, c.duration), keep) * plan.fps) + 1)]
@@ -139,11 +154,44 @@ def build_clip(job_dir: Path, cfg: Config, t: Transcript, meta: VideoMeta, c: Cl
             elif (y := seam(sh)) is not None:  # below the caption line that sits on the seam
                 bottoms.append(y + round(cc.size * 0.6))
         hook_min_y = max(bottoms) if bottoms else None
-    text = to_ass(lines, cc, hook, cfg.hook, line_y, lead=lead, hook_min_y=hook_min_y, hook_y=c.hook_y,
-                  fx=fx, st=cfg.style)
+    text = to_ass(lines, cc, hook, cfg.hook, line_y, lead=lead, hook_min_y=hook_min_y,
+                  hook_y=c.hook_y if c.hook_y is not None or not hook else clear_hook_y(plan, cfg, c, keep, keep_h),
+                  fx=fx, st=cfg.style, title=hook_text(c) if c.format == "ranking" else "", face=hook_emoji(c))
     if not p.exists() or p.read_text() != text:  # unchanged files keep their render cache valid
         p.write_text(text)
     return keep, flash, len(lines)
+
+
+HOOK_SPOTS = (0.115, 0.755)     # other heights for the hook box: above a face, or under the captions
+
+
+def clear_hook_y(plan: ReframePlan | None, cfg: Config, c: Clip, keep, keep_h: float = 1.0) -> float | None:
+    """Where the hook box goes when its usual place would cover a face in the first seconds (scripts only).
+    None = the usual place."""
+    if plan is None or not c.format or c.landscape:
+        return None
+    end = int(pacing.unmap(min(cfg.hook.duration_s, c.duration), keep) * plan.fps) + 1
+    crop_w = min(1.0, 9 / 16 * plan.src_h * keep_h / plan.src_w)
+    bands: list[tuple[float, float]] = []       # top and bottom of the faces on screen, fractions of the short
+    for s in (s for s in plan.samples if s.f < end):
+        sh = plan.shot_at(s.f)
+        for f in s.faces:
+            cx, cy, w, h = f[:4]
+            if sh.mode == "duo":
+                bands += [((k + (cy - h / 2 - y0) / (y1 - y0)) / 2, (k + (cy + h / 2 - y0) / (y1 - y0)) / 2)
+                          for k, (x0, y0, x1, y1) in enumerate(sh.cams) if x0 < cx < x1]
+            elif sh.x and h >= 0.1 and abs(cx - sh.x[min(s.f - sh.start, len(sh.x) - 1)]) < crop_w / 2:
+                bands.append(((cy - h / 2) / keep_h, (cy + h / 2) / keep_h))
+    if not bands:
+        return None
+    half = (len(wrap(hook_text(c), cfg.hook.max_chars_per_line)) * cfg.hook.size * 1.25 / 2 + 16) / H
+
+    def covered(y: float) -> float:
+        return sum(max(0.0, min(b, y + half) - max(a, y - half)) / max(0.01, b - a) for a, b in bands) / len(bands)
+
+    if covered(cfg.hook.position) <= 0.08:
+        return None
+    return min(HOOK_SPOTS, key=lambda y: (covered(y) > 0.08, HOOK_SPOTS.index(y)))
 
 
 def source_keep(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip) -> float:
@@ -188,6 +236,8 @@ def _placer(job_dir: Path, cfg: Config, meta: VideoMeta, c: Clip, keep: list[pac
             frac = shot.split[0] if shot.split else split_panel_frac(shot.cams, meta.width, meta.height, cfg.reframe,
                                                                      win_aspect)
             return cv.y(frac)
+        if shot.mode == "duo":  # two people, one above the other: on the line between them
+            return cv.y(0.5)
         return None
 
     def line_y(start: float) -> int | None:
@@ -306,8 +356,13 @@ def avoid_y(boxes: list[tuple[float, float, float, float]], cc: CaptionCfg) -> i
     return math.ceil(best) if best > default else math.floor(best)   # round away from the text, never into it
 
 
+def hook_emoji(c: Clip) -> str:
+    """The banner's emoji: its own, else the title's."""
+    return emoji.first(c.hook_text, c.title)
+
+
 def hook_text(c: Clip) -> str:
-    return (c.hook_text or c.title or "").strip()
+    return " ".join(EMOJI.sub(" ", c.hook_text or c.title or "").split())
 
 
 # ---------------------------------------------------------------- words (pure)
@@ -427,12 +482,16 @@ def wrap(text: str, max_chars: int) -> list[str]:
 
 def to_ass(lines: list[CapLine], cc: CaptionCfg, hook: str = "", hc: HookCfg | None = None,
            line_y=None, lead: float = 0.0, hook_min_y: int | None = None, hook_y: float | None = None,
-           fx: "fxmod.FxPlan | None" = None, st: StyleCfg | None = None) -> str:
+           fx: "fxmod.FxPlan | None" = None, st: StyleCfg | None = None, title: str = "", face: str = "") -> str:
+    """face = the emoji at the end of the banner ("" = none)."""
     hc = hc or HookCfg()
     st = st or StyleCfg()
     margin_v = round(H * (1 - cc.position))
     rank_style = ""  # only compilations have it: every other clip's captions file stays as it was
-    if fx is not None and any(text for _, text in fx.chapters):
+    if title:
+        rank_style = (f"Style: Rank,{cc.font},{LIST_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,0,0,0,0,100,100,"
+                      "0,0,1,7,3,7,0,0,0,1\n")
+    elif fx is not None and any(text for _, text in fx.chapters):
         rank_style = (f"Style: Rank,{cc.font},{RANK_SIZE},{_ass_color(RANK_COLOR)},{_ass_color(RANK_COLOR)},"
                       "&H00000000,&H60000000,0,0,0,0,100,100,2,0,1,10,5,8,0,0,0,1\n")
     head = f"""[Script Info]
@@ -466,6 +525,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             y = round(hc.position * H)
             if hook_min_y is not None:  # top of the hook box goes below the corner cam
                 y = max(y, hook_min_y + 28 + half)
+        if face:
+            gap, spot = emoji.place(text.split("\\N")[-1], face, hc.font, hc.size, W / 2, y, n)
+            text += gap
+            events.append(emoji.note(_ts(0.1), _ts(lead + hc.duration_s - 0.12), spot))
         events.append(f"Dialogue: 1,{_ts(0)},{_ts(lead + hc.duration_s)},Hook,,0,0,0,,"
                       f"{{\\an5\\pos({W // 2},{y})\\fad(80,220)\\fscx80\\fscy80\\t(0,160,\\fscx100\\fscy100)}}{text}")
     for line in lines:
@@ -486,8 +549,83 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 else:
                     parts.append(w.text)
             events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{pos}{' '.join(parts)}")
+    if title and fx is not None:
+        events += ranking_events(title, fx, hc, face)
+        fx = fxmod.FxPlan.from_dict({**fx.to_dict(), "chapters": []})
     events += style_events(fx, st, lead, ranks_after=lead + hc.duration_s if hook else 0.0)
     return head + "\n".join(events) + "\n"
+
+
+def ranking_rows(fx: "fxmod.FxPlan") -> list[tuple[int, str, float]]:
+    """(rank, label, output second it is revealed) of a script's countdown."""
+    out = []
+    for t, text in fx.chapters:
+        k, _, label = text.partition("|")
+        if k.isdigit():
+            out.append((int(k), display_text(EMOJI.sub("", label), True), t))
+    return out
+
+
+def ranking_events(title: str, fx: "fxmod.FxPlan", hc: HookCfg, face: str = "") -> list[str]:
+    """Title at the top for the whole short, the numbers under it, each label popping in when its item starts."""
+    size = round(hc.size * 0.86)
+    lines = [display_text(x, False) for x in wrap(title, hc.max_chars_per_line + 4)][:2]
+    note = []
+    if face and lines:
+        gap, spot = emoji.place(lines[-1], face, hc.font, size, W / 2, round(0.135 * H), len(lines))
+        lines[-1] += gap
+        note = [emoji.note(_ts(0), _ts(fx.length), spot)]
+    out = [*note, f"Dialogue: 1,{_ts(0)},{_ts(fx.length)},Hook,,0,0,0,,{{\\an5\\pos({W // 2},{round(0.135 * H)})\\fs{size}}}"
+           + "\\N".join(lines)]
+    rows = ranking_rows(fx)
+    for k, label, t in rows:
+        y = round(LIST_Y * H) + (k - 1) * LIST_STEP
+        col = _ass_color(RANK_COLORS[k - 1] if k <= len(RANK_COLORS) else "#FFFFFF")
+        pos = f"\\an7\\pos({LIST_X},{y})\\c{col}"
+        if t > 0.05:
+            out.append(f"Dialogue: 2,{_ts(0)},{_ts(t)},Rank,,0,0,0,,{{{pos}}}{k}.")
+        out.append(f"Dialogue: 2,{_ts(t)},{_ts(fx.length)},Rank,,0,0,0,,{{{pos}\\fscx70\\fscy70"
+                   f"\\t(0,140,\\fscx108\\fscy108)\\t(140,230,\\fscx100\\fscy100)}}{k}. {label}")
+    return out
+
+
+def landscape_ass(lines: list[CapLine], cc: CaptionCfg, hc: HookCfg, c: Clip, fx: "fxmod.FxPlan", st: StyleCfg) -> str:
+    """16:9 ranking video: subtitles low in the frame, "#7 LABEL" top left, the title over the first seconds."""
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {LAND_W}
+PlayResY: {LAND_H}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,{cc.font},66,{_ass_color(cc.text_color)},{_ass_color(cc.text_color)},&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,5,2,2,120,120,70,1
+Style: Hook,{hc.font},78,{_ass_color(hc.text_color)},{_ass_color(hc.text_color)},{_ass_color(hc.box_color)},&H80000000,0,0,0,0,100,100,0,0,3,18,0,8,120,120,70,1
+Style: Rank,{cc.font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,0,0,0,0,100,100,0,0,1,8,3,7,60,60,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    ev, rows = [], ranking_rows(fx)
+    title = hook_text(c)
+    if title:
+        ev.append(f"Dialogue: 3,{_ts(0)},{_ts(hc.duration_s)},Hook,,0,0,0,,{{\\fad(80,200)}}{display_text(title, False)}")
+    for i, (k, label, t) in enumerate(rows):
+        end = rows[i + 1][2] if i + 1 < len(rows) else fx.length
+        t = max(t, hc.duration_s) if i == 0 and title else t
+        col = _ass_color(RANK_COLORS[k - 1] if k <= len(RANK_COLORS) else "#FFFFFF")
+        ev.append(f"Dialogue: 2,{_ts(t)},{_ts(end)},Rank,,0,0,0,,{{\\c{col}\\fad(100,120)}}#{k} {{\\c&HFFFFFF&}}{label}")
+    hi = _ass_color(cc.highlight_color)
+    for ln in lines:
+        for i, w in enumerate(ln.words):
+            a = ln.start if i == 0 else w.start
+            b = ln.words[i + 1].start if i + 1 < len(ln.words) else ln.end
+            if b - a >= 0.01:
+                ev.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,"
+                          + " ".join(f"{{\\c{hi}}}{x.text}{{\\r}}" if x is w else x.text for x in ln.words))
+    return head + "\n".join(ev) + "\n"
 
 
 def style_events(fx: "fxmod.FxPlan | None", st: StyleCfg, lead: float = 0.0, ranks_after: float = 0.0) -> list[str]:

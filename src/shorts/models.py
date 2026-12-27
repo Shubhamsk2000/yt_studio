@@ -110,8 +110,14 @@ class Clip(BaseModel):
     replay: list[float] = []     # [a, b] source seconds replayed in slow motion at the end ([] = none)
     emotion: str = ""            # funny, hype, wholesome, sad, shock...
     watched: bool = False        # a video model checked the cut and placed the action notes
+    # scripts (stages/script.py)
+    format: str = ""             # "moment" | "story" | "ranking"; "" = made by the older picker
+    landscape: bool = False      # 16:9 (a long ranking video) instead of 9:16
+    parts: list[dict] = []       # the script as shown in the studio: {start, end, beat, label} in source seconds
+    cuts: list[float] = []       # clip seconds where the story jumps in time (a soft cut)
+    why: str = ""                # why this should hold a stranger to the end
     chapters: list[Action] = []  # compilations: where each moment starts (source seconds) and its label ("#3", or
-                                 # "" for none); a flash and a whoosh mark every change
+                                 # "" for none); a soft cut marks every change
 
     @property
     def duration(self) -> float:
@@ -142,6 +148,7 @@ class Selection(BaseModel):
     rejected: dict[str, int] = {}
     clips: list[Clip]
     focus: Focus | None = None  # the focus note these picks were made with
+    author: str = ""         # who wrote the scripts: "claude" | "free AI"
 
 
 class VideoInfo(BaseModel):
@@ -166,12 +173,13 @@ class TextSample(BaseModel):
 class Shot(BaseModel):
     start: int                     # first frame (inclusive)
     end: int                       # last frame (exclusive)
-    mode: str                      # "track" | "fit" | "center" | "split" | "manual" (set in the clip editor)
+    mode: str                      # "track" | "fit" | "center" | "split" | "duo" | "manual" (set in the clip editor)
     x: list[float] | None = None   # crop centre per frame (fraction of width); None for fit/split
     a: list[float] = []            # window shape per frame (width/height); [] = the output's shape. Wider than
                                    # the output: scaled to full width over a blurred copy of the frame
     why: str = ""
     cams: list[list[float]] = []   # split: facecam boxes [x0, y0, x1, y1] (fractions), shown on top
+                                   # duo: the two panels' source crops, top (left person) first
     face_y: list[float] = []       # split: face centre y inside each cam (fraction of the cam box)
     face_x: list[float] = []       # split: face centre x inside each cam
     cam_box: list[float] = []      # split: facecam crop set in the editor [cx, cy, h] (fractions of the source);

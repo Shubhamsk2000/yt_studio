@@ -182,7 +182,7 @@ def build_mix(m: dict, bits: dict[str, Bit], cfg: Config, fill: bool = False) ->
         for a, b in spans:
             segments.append([round(a, 3), round(b, 3)])
             pieces.append([round(t, 3), round(t + b - a, 3)])
-            beats.append(f"moment {k}")                             # a new beat = flash + whoosh
+            beats.append(f"moment {k}")                             # a new beat
             t += b - a
     n = len(picked)
     title = mix_title(m, n)

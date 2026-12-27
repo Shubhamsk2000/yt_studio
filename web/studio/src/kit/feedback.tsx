@@ -133,7 +133,7 @@ export function Modal({
         aria-modal="true"
         className={cx(
           "fade-in flex max-h-[92dvh] w-full flex-col rounded-t-2xl border border-line-strong bg-surface shadow-card sm:rounded-2xl",
-          wide ? "sm:max-w-2xl" : "sm:max-w-md",
+          wide ? "sm:max-w-3xl" : "sm:max-w-md",
         )}
       >
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">

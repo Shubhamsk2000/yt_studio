@@ -158,14 +158,13 @@ def _comp_clip():
                  chapters=[Action(t=0.25, text="#3"), Action(t=9.5, text="#2"), Action(t=19.5, text="#1")])
 
 
-def test_chapters_flash_and_label_each_moment():
-    st = StyleCfg(flash=True, sfx=True)
+def test_chapters_label_each_moment_where_it_starts():
+    st = StyleCfg(blend_s=0.17)
     c = _comp_clip()
     keep = [(a - c.start, b - c.start) for a, b in c.pieces]
     fx = fxmod.plan(c, keep, 0.0, st)
     assert [x for _, x in fx.chapters] == ["#3", "#2", "#1"]
-    assert fx.chapters[1][0] == pytest.approx(8.75) and fx.chapters[1][0] in fx.flashes
-    assert fx.whooshes == fx.flashes
+    assert fx.chapters[1][0] == pytest.approx(8.75)
     assert fxmod.FxPlan.from_dict(fx.to_dict()).chapters == fx.chapters
     ass = captions.to_ass([], Config().captions, hook="Top 3 fails", hc=Config().hook, fx=fx, st=st)
     assert "Style: Rank," in ass and ass.count(",Rank,,") == 3

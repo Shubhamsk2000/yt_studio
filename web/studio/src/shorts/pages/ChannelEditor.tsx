@@ -457,7 +457,6 @@ function ShortPreview({ f, id }: { f: ChannelFields; id: string }) {
         <div className="absolute top-[30%] right-[18%] size-14 rounded-full bg-white/20 blur-md" />
         <div className="absolute top-[41%] right-[10%] h-24 w-20 rounded-t-full bg-white/10 blur-md" />
       </div>
-      {viral && <div className="preview-flash absolute inset-0 bg-white" />}
       <div className="absolute inset-x-0 top-3 flex justify-center">
         <span className="rounded-full bg-black/40 px-2 py-0.5 text-[9px] font-semibold tracking-wide text-white/90 uppercase backdrop-blur">
           {f.format === "story" ? "Story · 25–55 s" : "Moment · 15–60 s"}

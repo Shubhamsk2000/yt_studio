@@ -61,6 +61,9 @@ Everything about one project is in `data/shorts/workspace/<id>/`.
 | `transcript.json` | Sentences and words with their times | Slow to make again |
 | `signals.json` | Loudness of the whole video | Yes |
 | `selection.json` | **The clips:** times, titles, hooks, scores, pieces | No, it includes your text edits |
+| `shortlist.json` | The scenes the free AI listed | Yes, asks the AI again |
+| `script.json` | The scripts, and who wrote them | No |
+| `qa.json` | Quality check of each preview | Yes |
 | `reviews.json` | Approved and rejected clips | No, those are your choices |
 | `llm_cache/` | Saved AI answers | Yes, but asking again uses your quota |
 | `sources/` | Each clip's own video, and `index.json` with its position in the source | Yes, downloaded or cut again |
@@ -109,7 +112,6 @@ The full definitions are in [models.py](../src/shorts/models.py).
 | `data/shorts/cookies.txt` | YouTube cookies. Private: treat it like a password |
 | `data/shorts/avatar.png` | Picture on the channel card |
 | `.cache/` | Whisper, the face and text detection models, package caches |
-| `assets/sfx/` | Sound effects, made by `scripts/make_sfx.py` |
 
 `data/` and `.cache/` are not in git. The only thing in `data/` that can't be made again is your own work: channels,
 reviews, text edits and framing.
@@ -195,6 +197,10 @@ An error answers with `{"detail": "a readable sentence"}`. `409` means the proje
 | `POST /jobs/{job_id}/stop` | Stop |
 | `POST /jobs/{job_id}/retry` | Retry or resume |
 | `POST /jobs/{job_id}/reselect` | Re-pick moments |
+| `PUT /jobs/{job_id}/plan` | Change kind of video, what to make or who writes, and write the scripts again |
+| `GET /jobs/{job_id}/brief` | What Claude Code reads before writing |
+| `PUT /jobs/{job_id}/script` | Scripts from Claude Code. `dry: true` only checks them |
+| `POST /jobs/{job_id}/note` | A line from Claude for the activity log |
 | `POST /jobs/{job_id}/rerender` | Re-render with the current settings |
 | `PUT /jobs/{job_id}/focus` | Change the focus note |
 | `GET`, `PUT /jobs/{job_id}/layout` | Facecam layout and background |
@@ -298,6 +304,8 @@ An error answers with `{"detail": "a readable sentence"}`. `409` means the proje
 | [select.py](../src/shorts/stages/select.py) | Moments, and the start of "Find moments" for every format |
 | [story.py](../src/shorts/stages/story.py) | Stories, and the video AI that watches them |
 | [mix.py](../src/shorts/stages/mix.py) | Mixes |
+| [script.py](../src/shorts/stages/script.py) | Moment, story and ranking scripts: shortlist, free writer, checks, Claude's brief |
+| [qa.py](../src/shorts/stages/qa.py) | Quality check of finished previews |
 | [compile.py](../src/shorts/stages/compile.py) | Compilations: pick from the archive and join |
 | [sources.py](../src/shorts/stages/sources.py) | Each clip's own video file |
 | [reframe.py](../src/shorts/stages/reframe.py) | Cuts, faces, facecam, text, the video's own captions |
