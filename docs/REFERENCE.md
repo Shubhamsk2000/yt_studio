@@ -55,6 +55,7 @@ Everything about one project is in `data/shorts/workspace/<id>/`.
 | `info.json` | YouTube description, chapters, "Most replayed" | Yes, fetched again |
 | `layout.json` | This project's choices: channel, kind of video, facecam layout, clip length | No, those are your choices |
 | `focus.json` | Your focus note | No, it is your note |
+| `compilation.json` | Compilations only: the theme and the chosen moments | No |
 | `source.*`, `source_audio.*` | The download. Deleted once every clip has its own file | – |
 | `audio.wav` | The whole soundtrack, for Whisper and loudness | No |
 | `transcript.json` | Sentences and words with their times | Slow to make again |
@@ -86,6 +87,7 @@ To delete a whole project, use the web app.
 | `pieces` | Parts that are kept, in order |
 | `beats` | What each piece is: hook, build, payoff, reaction |
 | `segments` | Mixes only: the source ranges, in playing order |
+| `chapters` | Compilations only: where each moment starts, and its number |
 | `actions`, `key_t`, `replay` | Action notes, the key moment, the part replayed in slow motion |
 | `score`, `scores` | Overall score and its four parts, 0-10 |
 | `title`, `hook_text`, `description`, `hashtags` | The texts. `hook_text` is the banner on the video |
@@ -166,7 +168,7 @@ API keys in `.env`: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROU
 
 | Address | Page |
 |---|---|
-| `/` | All projects, new project |
+| `/` | All projects, new project, new compilation |
 | `/jobs/<id>` | One project: progress, console, clips, review, export |
 | `/jobs/<id>/clips/<clip>` | Clip editor |
 | `/channels`, `/channels/<id>` | Channels |
@@ -230,6 +232,15 @@ An error answers with `{"detail": "a readable sentence"}`. `409` means the proje
 | `POST /jobs/{job_id}/export/stop` | Cancel |
 | `GET /jobs/{job_id}/exports.zip` | All exported clips in one file |
 
+**Compilations**
+
+| Route | What it does |
+|---|---|
+| `POST /compilations` | New compilation |
+| `GET /jobs/{job_id}/compilation` | Its theme and moments |
+| `PUT /jobs/{job_id}/compilation` | Change the theme, or pick again |
+| `GET /jobs/{job_id}/cover` | Picture for its card |
+
 **Channels, settings, system**
 
 | Route | What it does |
@@ -287,6 +298,7 @@ An error answers with `{"detail": "a readable sentence"}`. `409` means the proje
 | [select.py](../src/shorts/stages/select.py) | Moments, and the start of "Find moments" for every format |
 | [story.py](../src/shorts/stages/story.py) | Stories, and the video AI that watches them |
 | [mix.py](../src/shorts/stages/mix.py) | Mixes |
+| [compile.py](../src/shorts/stages/compile.py) | Compilations: pick from the archive and join |
 | [sources.py](../src/shorts/stages/sources.py) | Each clip's own video file |
 | [reframe.py](../src/shorts/stages/reframe.py) | Cuts, faces, facecam, text, the video's own captions |
 | [framing.py](../src/shorts/stages/framing.py) | Your framing on top of the automatic one |
@@ -318,7 +330,7 @@ cd web && npm run build                                   # checks and builds th
 
 | To check | Files in `tests/shorts/` |
 |---|---|
-| Finding moments | `test_select`, `test_story`, `test_mix`, `test_focus`, `test_signals`, `test_video_type` |
+| Finding moments | `test_select`, `test_story`, `test_mix`, `test_focus`, `test_signals`, `test_video_type`, `test_compile` |
 | Download and clip files | `test_download_hd`, `test_sources` |
 | Framing | `test_reframe`, `test_framing`, `test_layout`, `test_layout_sizes`, `test_live_pip` |
 | Captions | `test_captions`, `test_text`, `test_text_avoid`, `test_source_captions`, `test_cold_open` |

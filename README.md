@@ -124,7 +124,7 @@ plan behind this are in [docs/VIRAL_PLAN.md](docs/VIRAL_PLAN.md).
 On the Projects page: **make a compilation**, type what it's about ("top 5 times Speed got humbled", "funniest
 moments") and pick a channel. You get one Short made of 4–6 moments from every video you've already processed:
 
-1. **Pick moments**: the archive is every project's picks (rejected ones left out; approved ones and the channel's
+1. **Pick moments**: the archive is every project's picks (rejected ones and mixes left out; approved ones and the channel's
    own videos first). The AI shortlists the picks that fit the theme, then cuts each one to a tight 4–16 s stretch
    (setup, punchline, reaction) and puts them in order: a **countdown** (`#5 … #1`, the best last) or a **montage**.
 2. **Join moments**: each stretch is cut from its project's clip video (fetched again if it's gone), evened out

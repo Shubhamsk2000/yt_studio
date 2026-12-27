@@ -25,6 +25,7 @@ To see the diagrams in VS Code, open this file and press `Ctrl+Shift+V` (`Cmd+Sh
 13. [Where a setting comes from](#13-where-a-setting-comes-from)
 14. [Changing the code](#14-changing-the-code)
 15. [Known limits](#15-known-limits)
+16. [Compilations](#16-compilations)
 
 ## Words used here
 
@@ -34,13 +35,14 @@ To see the diagrams in VS Code, open this file and press `Ctrl+Shift+V` (`Cmd+Sh
 | Clip | One short |
 | Moment | A clip made from one continuous stretch of the video |
 | Story | A clip made from many short pieces of one incident: hook, build-up, payoff, reaction |
-| Mix | A clip made from 4-6 different incidents, numbered on screen |
+| Mix | A clip made from 4-6 different incidents of one video, numbered on screen |
+| Compilation | A project of its own: one short made from the clips of many videos |
 | Channel | The YouTube channel the shorts are for. It decides the format and the style |
 | Stage | One of the seven steps of the pipeline |
 
 ## 1. The whole flow
 
-The seven stages always run in this order ([pipeline.py](../src/shorts/pipeline.py)). Each one saves its result to disk
+For a video, the seven stages always run in this order ([pipeline.py](../src/shorts/pipeline.py)). Each one saves its result to disk
 and skips work that is already done, so a stopped job continues where it was.
 
 ```mermaid
@@ -83,6 +85,8 @@ flowchart TD
 Yellow is you, purple calls an online AI, green is a finished video. Everything else runs on this machine.
 
 Uploading to YouTube is done by hand. The studio does not upload.
+
+[Compilations](#16-compilations) start differently: they use videos you already processed.
 
 What each stage reads and writes, inside `data/shorts/workspace/<id>/`:
 
@@ -460,9 +464,10 @@ server restarts.
 | `shorts.refine` | Moments: editor pass | NVIDIA |
 | `shorts.story` | Stories: incidents, condensing, mixes | Gemini (`default`) |
 | `shorts.watch` | Stories: watch the cut | Gemini (`media`), the only one that takes video |
+| `shorts.compile` | Compilations: shortlist, then cut | Gemini (`default`) |
 
 Calls per video, roughly: moments need one per 20 minutes of video plus one. Stories need one per 20 minutes, one or two
-per 4 incidents, one for the mixes, and one for each story that is watched.
+per 4 incidents, one for the mixes, and one for each story that is watched. A compilation needs two.
 
 ## 13. Where a setting comes from
 
@@ -503,6 +508,7 @@ updated.
 | To change | Look at |
 |---|---|
 | What the AI looks for | The prompts at the top of [select.py](../src/shorts/stages/select.py), [story.py](../src/shorts/stages/story.py), [mix.py](../src/shorts/stages/mix.py) |
+| How compilations are made | [compile.py](../src/shorts/stages/compile.py) |
 | How fast stories cut | The constants at the top of [story.py](../src/shorts/stages/story.py) |
 | Effects and their timing | `StyleCfg` in [config.py](../src/shorts/config.py), then [fx.py](../src/shorts/stages/fx.py) |
 | How captions look | `captions:` in [shorts.yaml](../configs/shorts.yaml), then [captions.py](../src/shorts/stages/captions.py) |
@@ -533,3 +539,30 @@ updated.
   [AI_MEMORY_PLAN.md](AI_MEMORY_PLAN.md).
 - **The free AI tiers have daily limits.** When they run out, picking stops until the next day or until another key is
   added.
+
+## 16. Compilations
+
+A compilation is one short on a theme you type, such as "top 5 times Speed got humbled". It is built from clips the studio
+already found in **all** your videos. A mix, in contrast, stays inside one video and is made automatically.
+
+```mermaid
+flowchart TD
+    a(["You: theme, channel,<br/>format, how many moments"]) --> b["The archive: clips of every project<br/>without rejected clips, mixes<br/>and other compilations"]
+    b --> c["1 Pick moments<br/>AI shortlists up to 10 that fit the theme"]
+    c --> d["AI keeps one tight stretch of each<br/>and puts them in order"]
+    d --> e{"At least 2 usable moments,<br/>long enough together?"}
+    e -->|no| x(["Stop, with the reason"])
+    e -->|yes| f["2 Join moments<br/>cut from each project's clip files,<br/>same size, frame rate and loudness"]
+    f --> g["source.mp4 with its own<br/>transcript and one clip"]
+    g --> h["3-6 Clip video, reframe, captions, render<br/>the same code as for a video"]
+    h --> i{"You review"}
+    i -->|Pick again| c
+    i -->|approve| j["Export HD"]
+```
+
+- **Formats:** a *countdown* is numbered on screen and ends on the best moment. A *montage* has no numbers.
+- **Approved clips** and clips from the same channel come first.
+- The request and the chosen moments are saved in `compilation.json`.
+- If a project's clip file is gone, that part is downloaded again. If the whole project was deleted, its moments can't be used.
+- Deciding and joining is in [compile.py](../src/shorts/stages/compile.py), the stage order is `COMPILATION_STAGES` in
+  [pipeline.py](../src/shorts/pipeline.py).
