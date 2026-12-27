@@ -69,6 +69,14 @@ def test_archive_ranks_picks_and_skips_rejected_and_compilations(ws):
     assert line.startswith('[C1] "title z"') and "approved by the creator" in line
 
 
+def test_archive_leaves_out_mixes(ws):
+    mix = _clip("m", 0, 6, score=10, mode="mix", segments=[[10, 14], [40, 42]], pieces=[[0, 4], [4, 6]])
+    _project(ws, "a", [mix, _clip("x", 10, 18)], SS)
+    _project(ws, "b", [mix], SS)
+    cands, videos = comp.archive(ws, None)
+    assert [x.clip.id for x in cands] == ["x"] and videos == 1
+
+
 # ---------------------------------------------------------------- the cut answer -> moments
 
 def _cands(ws, clip=None):
